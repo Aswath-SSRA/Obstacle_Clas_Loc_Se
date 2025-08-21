@@ -1,0 +1,17 @@
+remap:
+  0: 0   # BACKGROUND → UNKNOWN
+  1: 0   # traffic light → UNKNOWN
+  2: 1   # dummyperson → Pedestrian
+  3: 2   # car → Car
+  4: 3   # potted plant → Potted Plant
+  5: 0   # building → UNKNOWN
+  6: 0   # street sign → UNKNOWN
+  7: 4   # person → Person
+
+custom_classes:
+  - UNKNOWN
+  - Pedestrian
+  - Car
+  - Potted Plant
+  - Person
+

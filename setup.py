@@ -1,6 +1,7 @@
 from setuptools import find_packages, setup
+from glob import glob
 
-package_name = 'cla_loc_se'
+package_name = 'clas_loc_se'
 
 setup(
     name=package_name,
@@ -10,6 +11,11 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        # Launch Files for main.launch.py
+        ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
+        ('share/' + package_name + '/resource', ['resource/rviz_view.rviz']),
+        ('share/' + package_name , ['resource/labels.txt']),
+        ('share/' + package_name , ['resource/class_remapping.yaml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -20,7 +26,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'obst_main = cla_loc_se.main:main'
+            'obst_main = clas_loc_se.main:main'
         ],
     },
 )
