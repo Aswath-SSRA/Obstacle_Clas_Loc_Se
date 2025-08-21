@@ -6,8 +6,8 @@ import numpy as np
 import tf_transformations as tf_trans
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan , CameraInfo
-from vision_msgs.msg import Detection2DArray
+from sensor_msgs.msg import LaserScan #, CameraInfo
+# from vision_msgs.msg import Detection2DArray
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
@@ -28,12 +28,12 @@ class Obst_Class_Loc_Se(Node):
             self.lidar_callback,
             qos_profile_sensor_data
         )
-        self.sub_detections = self.create_subscription(
-                                Detection2DArray, "/detectnet/detections",
-                                self.detection_callback, 10)
-        self.sub_camera_info = self.create_subscription(
-                                CameraInfo, "/camera/camera/color/camera_info",
-                                self.camera_info_callback, 10)
+        # self.sub_detections = self.create_subscription(
+        #                         Detection2DArray, "/detectnet/detections",
+        #                         self.detection_callback, 10)
+        # self.sub_camera_info = self.create_subscription(
+        #                         CameraInfo, "/camera/camera/color/camera_info",
+        #                         self.camera_info_callback, 10)
         
         # Publishers
         self.pub_roi_scan = self.create_publisher(
@@ -100,24 +100,24 @@ class Obst_Class_Loc_Se(Node):
             return
         
         # Classify cluster centroids in camera intrinsic frame
-        classified_centroids_glb = self.clas_cluster_centroids(centroids_in_global)
+        # classified_centroids_glb = self.clas_cluster_centroids(centroids_in_global)
 
-    def detection_callback(self, msg):
-        # if self.fx is None:
-        #     self.get_logger().info("Camera intrinsic parameters not available")
-        #     return
+    # def detection_callback(self, msg):
+    #     # if self.fx is None:
+    #     #     self.get_logger().info("Camera intrinsic parameters not available")
+    #     #     return
 
-        self.current_detections = msg.detections
-        self.current_detections_stamp = msg.header.stamp
+    #     self.current_detections = msg.detections
+    #     self.current_detections_stamp = msg.header.stamp
     
-    def camera_info_callback(self, msg):
-        """
-        Callback to extract camera intrinsic parameters
-        """
-        self.fx = msg.k[0]
-        self.fy = msg.k[4]
-        self.cx = msg.k[2]
-        self.cy = msg.k[5]
+    # def camera_info_callback(self, msg):
+    #     """
+    #     Callback to extract camera intrinsic parameters
+    #     """
+    #     self.fx = msg.k[0]
+    #     self.fy = msg.k[4]
+    #     self.cx = msg.k[2]
+    #     self.cy = msg.k[5]
 
     
     ############################## Helper Functions for Lidar Callback ##############################
@@ -339,132 +339,132 @@ class Obst_Class_Loc_Se(Node):
 
     ############################## Classification of Cluster Centroids in Camera Intrinsic Frame ##############################
 
-    def clas_cluster_centroids(self, cent_in_glb):
-        """
-        Classify each centroid based on the latest detections.
-        """
-        if self.current_detections is None:
-            self.get_logger().info("No current detections available for classification")
-            return None
+    # def clas_cluster_centroids(self, cent_in_glb):
+    #     """
+    #     Classify each centroid based on the latest detections.
+    #     """
+    #     if self.current_detections is None:
+    #         self.get_logger().info("No current detections available for classification")
+    #         return None
         
-        clas_cent_glb = []
-        for centroid in cent_in_glb:
-            cent_x_glb, cent_y_glb, cent_z_glb = centroid["pt"]
-            stamp = centroid["stamp"]
+    #     clas_cent_glb = []
+    #     for centroid in cent_in_glb:
+    #         cent_x_glb, cent_y_glb, cent_z_glb = centroid["pt"]
+    #         stamp = centroid["stamp"]
 
-            # Transform centroid to camera intrinsic frame
-            cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb, stamp, self.global_frame, self.camera_frame)
-            # cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb,
-            #                                       self.current_detections_stamp,
-            #                                       self.global_frame, self.camera_frame)
+    #         # Transform centroid to camera intrinsic frame
+    #         cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb, stamp, self.global_frame, self.camera_frame)
+    #         # cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb,
+    #         #                                       self.current_detections_stamp,
+    #         #                                       self.global_frame, self.camera_frame)
 
-            if cent_cam is None:
-                continue
+    #         if cent_cam is None:
+    #             continue
 
-            # Classify based on the latest detections
-            classified_label = self.classify_centroid(cent_cam)
+    #         # Classify based on the latest detections
+    #         classified_label = self.classify_centroid(cent_cam)
 
-            if classified_label is not None:
-                clas_cent_glb.append({
-                    "id": centroid["id"],
-                    # "stamp": stamp,
-                    "stamp": self.current_detections_stamp,
-                    "pt": (cent_x_glb, cent_y_glb, cent_z_glb),
-                    "label": classified_label
-                })
+    #         if classified_label is not None:
+    #             clas_cent_glb.append({
+    #                 "id": centroid["id"],
+    #                 # "stamp": stamp,
+    #                 "stamp": self.current_detections_stamp,
+    #                 "pt": (cent_x_glb, cent_y_glb, cent_z_glb),
+    #                 "label": classified_label
+    #             })
         
-        if len(clas_cent_glb) == 0:
-            self.get_logger().info("No centroids classified")
-            return None
-        for cl_cent_glb in clas_cent_glb:
-            self.get_logger().info(f"Centroid {cl_cent_glb['id']} classified as {cl_cent_glb['label']}")
+    #     if len(clas_cent_glb) == 0:
+    #         self.get_logger().info("No centroids classified")
+    #         return None
+    #     for cl_cent_glb in clas_cent_glb:
+    #         self.get_logger().info(f"Centroid {cl_cent_glb['id']} classified as {cl_cent_glb['label']}")
         
-        return clas_cent_glb
+    #     return clas_cent_glb
     
-    def classify_centroid(self, cent_cam):
-        """
-        Given a centroid already transformed into the camera optical frame,
-        project to pixel and match with the latest 2D detections.
-        Returns a final label string (after remap) or None.
-        """
-        # Project to pixel_coordinates
-        pixel_coords = self.project_to_pixel(cent_cam)
-        if pixel_coords is None:
-            return None
+    # def classify_centroid(self, cent_cam):
+    #     """
+    #     Given a centroid already transformed into the camera optical frame,
+    #     project to pixel and match with the latest 2D detections.
+    #     Returns a final label string (after remap) or None.
+    #     """
+    #     # Project to pixel_coordinates
+    #     pixel_coords = self.project_to_pixel(cent_cam)
+    #     if pixel_coords is None:
+    #         return None
         
-        u, v = pixel_coords
+    #     u, v = pixel_coords
 
-        for detection in self.current_detections:
-            cent_x = detection.bbox.center.position.x
-            cent_y = detection.bbox.center.position.y
-            width = detection.bbox.size_x
-            height = detection.bbox.size_y
+    #     for detection in self.current_detections:
+    #         cent_x = detection.bbox.center.position.x
+    #         cent_y = detection.bbox.center.position.y
+    #         width = detection.bbox.size_x
+    #         height = detection.bbox.size_y
 
-            # Check if pixel is within the bounding box
-            x0 = cent_x - width /2
-            x1 = cent_x + width /2
-            y0 = cent_y - height /2
-            y1 = cent_y + height /2
+    #         # Check if pixel is within the bounding box
+    #         x0 = cent_x - width /2
+    #         x1 = cent_x + width /2
+    #         y0 = cent_y - height /2
+    #         y1 = cent_y + height /2
 
-            if not (x0 <= u <= x1 and y0 <= v <= y1):
-                continue
+    #         if not (x0 <= u <= x1 and y0 <= v <= y1):
+    #             continue
 
-            # Extracting the raw class ID and remapping it
-            raw_id = detection.results[0].hypothesis.class_id
-            # label_index = int(raw_id.encode('latin1')[0])
-            # remapped_id = self.remap.get(label_index, 0)
-            # class_name = self.custom_classes[remapped_id]
-            # return class_name
-            idx = self.normalize_raw_id(raw_id)
-            if idx is None:
-                return "UNKNOWN"
-            mapped = self.remap.get(idx, 0)  # default UNKNOWN (0)
-            class_name = self.custom_classes[mapped]
-            return class_name
+    #         # Extracting the raw class ID and remapping it
+    #         raw_id = detection.results[0].hypothesis.class_id
+    #         # label_index = int(raw_id.encode('latin1')[0])
+    #         # remapped_id = self.remap.get(label_index, 0)
+    #         # class_name = self.custom_classes[remapped_id]
+    #         # return class_name
+    #         idx = self.normalize_raw_id(raw_id)
+    #         if idx is None:
+    #             return "UNKNOWN"
+    #         mapped = self.remap.get(idx, 0)  # default UNKNOWN (0)
+    #         class_name = self.custom_classes[mapped]
+    #         return class_name
         
-        # return "UNKNOWN"  # If no match found, return UNKNOWN
+    #     # return "UNKNOWN"  # If no match found, return UNKNOWN
 
     
-    def project_to_pixel(self, cent_cam):
-        """
-        Project a camera-frame 3D point to image pixel using intrinsics.
-        Expects cent_cam in the *camera optical* frame.
-        Returns (u, v) ints, or None if intrinsics missing / behind camera.
-        """
-        if self.fx is None or self.fy is None or self.cx is None or self.cy is None:
-            self.get_logger().info("Camera intrinsic parameters not available for classification")
-            return None
+    # def project_to_pixel(self, cent_cam):
+    #     """
+    #     Project a camera-frame 3D point to image pixel using intrinsics.
+    #     Expects cent_cam in the *camera optical* frame.
+    #     Returns (u, v) ints, or None if intrinsics missing / behind camera.
+    #     """
+    #     if self.fx is None or self.fy is None or self.cx is None or self.cy is None:
+    #         self.get_logger().info("Camera intrinsic parameters not available for classification")
+    #         return None
         
-        # Extract 3D coordinates
-        x, y, z = float(cent_cam.point.x), float(cent_cam.point.y), float(cent_cam.point.z)
+    #     # Extract 3D coordinates
+    #     x, y, z = float(cent_cam.point.x), float(cent_cam.point.y), float(cent_cam.point.z)
 
-        # Check if point is behind the camera
-        if z <= 0:
-            self.get_logger().info("Point is behind the camera, cannot project to pixel")
-            return None
+    #     # Check if point is behind the camera
+    #     if z <= 0:
+    #         self.get_logger().info("Point is behind the camera, cannot project to pixel")
+    #         return None
         
-        # Project to pixel coordinates (u, v)
-        u = int((x * self.fx / z) + self.cx)
-        v = int((y * self.fy / z) + self.cy)
+    #     # Project to pixel coordinates (u, v)
+    #     u = int((x * self.fx / z) + self.cx)
+    #     v = int((y * self.fy / z) + self.cy)
 
-        return u, v
+    #     return u, v
     
-    def normalize_raw_id(self, raw):
-        # int already?
-        if isinstance(raw, (int, np.integer)):
-            idx = int(raw)
-        else:
-            s = str(raw) if raw is not None else ""
-            try:
-                idx = int(s)            # numeric string
-            except ValueError:
-                if len(s) == 1:         # single-byte like "\x07"
-                    idx = ord(s)
-                elif s in self.labels:  # label name from labels.txt
-                    idx = self.labels.index(s)
-                else:
-                    return None
-        return idx if 0 <= idx < len(self.labels) else None
+    # def normalize_raw_id(self, raw):
+    #     # int already?
+    #     if isinstance(raw, (int, np.integer)):
+    #         idx = int(raw)
+    #     else:
+    #         s = str(raw) if raw is not None else ""
+    #         try:
+    #             idx = int(s)            # numeric string
+    #         except ValueError:
+    #             if len(s) == 1:         # single-byte like "\x07"
+    #                 idx = ord(s)
+    #             elif s in self.labels:  # label name from labels.txt
+    #                 idx = self.labels.index(s)
+    #             else:
+    #                 return None
+    #     return idx if 0 <= idx < len(self.labels) else None
 
 def main(args=None):
     """

@@ -18,6 +18,14 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Dummy 'map' frame if /pose_modelcars does not work
+    map_frame = Node(
+        package='clas_loc_se',
+        executable='map_frame_broadcaster',
+        name='map_frame_broadcaster',
+        output='screen',
+    )
+
     tf_static_link = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
@@ -36,6 +44,7 @@ def generate_launch_description():
     )
 
     ld.add_action(obst_main_node)
+    ld.add_action(map_frame)
     ld.add_action(tf_static_link)
     ld.add_action(rviz2_file)
     return ld
