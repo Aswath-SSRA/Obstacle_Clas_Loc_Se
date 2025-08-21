@@ -8,6 +8,7 @@ Panels:
         - /Status1
         - /LaserScan1
         - /TF1
+        - /TF1/Status1
         - /TF1/Frames1
       Splitter Ratio: 0.5
     Tree Height: 595
@@ -79,9 +80,9 @@ Visualization Manager:
       Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
-      Max Intensity: 137
+      Max Intensity: 156
       Min Color: 0; 0; 0
-      Min Intensity: 137
+      Min Intensity: 146
       Name: LaserScan
       Position Transformer: XYZ
       Selectable: true
@@ -153,13 +154,51 @@ Visualization Manager:
       Show Axes: true
       Show Names: true
       Tree:
-        {}
+        map:
+          11/base_link:
+            {}
+          4/base_link:
+            {}
+          5/base_link:
+            {}
+          6/base_link:
+            {}
+          7/base_link:
+            7/base_footprint:
+              {}
+            7/camera_link:
+              {}
+            7/car_center:
+              {}
+            7/fl_wheel:
+              {}
+            7/fr_wheel:
+              {}
+            7/front_axis:
+              {}
+            7/laser_frame:
+              {}
+            7/rear_axis:
+              {}
+            7/rl_wheel:
+              {}
+            7/rr_wheel:
+              {}
+          8/base_link:
+            {}
+          camera_link:
+            camera_color_frame:
+              camera_color_optical_frame:
+                {}
+            camera_depth_frame:
+              camera_depth_optical_frame:
+                {}
       Update Interval: 0
       Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
-    Fixed Frame: laser_frame
+    Fixed Frame: map
     Frame Rate: 30
   Name: root
   Tools:
