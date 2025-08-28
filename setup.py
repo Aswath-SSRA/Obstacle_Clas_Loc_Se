@@ -27,7 +27,7 @@ setup(
     entry_points={
         'console_scripts': [
             'obst_main = clas_loc_se.main:main',
-            'map_frame_broadcaster = clas_loc_se.map_frame_broadcaster:main',
+            'obst_tf_listener = clas_loc_se.tf_listen:main',
         ],
     },
 )

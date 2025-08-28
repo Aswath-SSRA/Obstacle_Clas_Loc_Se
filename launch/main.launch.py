@@ -18,19 +18,11 @@ def generate_launch_description():
         output='screen',
     )
 
-    # Dummy 'map' frame if /pose_modelcars does not work
-    map_frame = Node(
-        package='clas_loc_se',
-        executable='map_frame_broadcaster',
-        name='map_frame_broadcaster',
-        output='screen',
-    )
-
     tf_static_link = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         # Use quaternion form: x y z qx qy qz qw frame_id child_frame_id
-        arguments=['0', '0', '0', '0', '0', '0', '1', 'map', 'camera_link'],
+        arguments=['0', '0', '0', '0', '0', '0', '1', '7/camera_link', 'camera_link'],
         name='tf_static_map_to_camera',
         output='screen',
     )
@@ -44,7 +36,6 @@ def generate_launch_description():
     )
 
     ld.add_action(obst_main_node)
-    ld.add_action(map_frame)
     ld.add_action(tf_static_link)
     ld.add_action(rviz2_file)
     return ld
