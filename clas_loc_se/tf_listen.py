@@ -78,10 +78,12 @@ class TFListener(Node):
         # Publish Source Frame Point
         self.mark_point(p_src, 0.0, 0.8, 1.0, 1.0) # Blue color
 
+
         # Option A : With do_transform_point function
         self.get_logger().info("[A] with do_transform_point function")
         pt_in_tr_a = do_transform_point(p_src, transform)
         self.get_logger().info(f"[A] Point in {self.target_frame}: x={pt_in_tr_a.point.x:.2f}, y={pt_in_tr_a.point.y:.2f}, z={pt_in_tr_a.point.z:.2f}")
+
 
         # Option B : Manual computation of transformed point
         self.get_logger().info("[B] Manual computation of transformed point: wit yaw only")
@@ -106,6 +108,7 @@ class TFListener(Node):
 
         self.get_logger().info(f"[B] Point in {self.target_frame}(manual): x={pt_in_tr_b[0]:.2f}, y={pt_in_tr_b[1]:.2f}, z={pt_in_tr_b[2]:.2f}")
 
+
         # Option C : Manual computation of transformed point with tf_transformations
         self.get_logger().info("[C] Manual computation of transformed point: tf_transformations")
 
@@ -114,6 +117,7 @@ class TFListener(Node):
         pt_in_tr_c = R @ point_mat + trans_mat
 
         self.get_logger().info(f"[C] Point in {self.target_frame} (manual 2): x={pt_in_tr_c[0]:.2f}, y={pt_in_tr_c[1]:.2f}, z={pt_in_tr_c[2]:.2f}")
+
 
         # Option D : Let the buffer transform the message directly
         self.get_logger().info("[D] Direct transform with buffer")

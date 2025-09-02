@@ -1,10 +1,13 @@
+"""
+Main Class for Obstacle Classification, Localization and State Estimation
+"""
 import os
 import math
 import rclpy
 import yaml
 import numpy as np
-# import tf_transformations as tf_trans
 from rclpy.node import Node
+from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan , CameraInfo
 from vision_msgs.msg import Detection2DArray
@@ -12,7 +15,6 @@ from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped
-from rclpy.duration import Duration
 from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point
 
 class Obst_Class_Loc_Se(Node):
@@ -50,6 +52,8 @@ class Obst_Class_Loc_Se(Node):
         # ROI and range filtering
         self.roi_range_min = 0.3
         self.roi_range_max = 3.0
+        """Based on Extrinsic Calibration of yaw offset(in degs) of -60 in
+        car_description -> publish_model.launch.py file for CAR ID = 7"""
         self.roi_angle_min = math.radians(40)
         self.roi_angle_max = math.radians(80)
 
@@ -59,7 +63,6 @@ class Obst_Class_Loc_Se(Node):
 
         #### CLUSTER CLASSIFICATION PARAMETERS ####
         self.current_detections = None
-        self.current_detections_stamp = None
         label_file_path = os.path.join(pkg_share, 'labels.txt')
         with open(label_file_path, 'r') as f:
             self.labels = [line.strip() for line in f.readlines()]
@@ -92,7 +95,6 @@ class Obst_Class_Loc_Se(Node):
         self.get_logger().info(f"No. of clusters formed:{n_clusters}")
         
         # Localize cluster centroids in global frame
-        # self.loc_cluster_centroids(points, labels, msg)
         centroids_in_global = self.loc_cluster_centroids(points, labels, msg.header.stamp)
 
         if centroids_in_global is None:
@@ -103,12 +105,8 @@ class Obst_Class_Loc_Se(Node):
         classified_centroids_glb = self.clas_cluster_centroids(centroids_in_global)
 
     def detection_callback(self, msg):
-        # if self.fx is None:
-        #     self.get_logger().info("Camera intrinsic parameters not available")
-        #     return
 
         self.current_detections = msg.detections
-        self.current_detections_stamp = msg.header.stamp
     
     def camera_info_callback(self, msg):
         """
@@ -136,7 +134,6 @@ class Obst_Class_Loc_Se(Node):
             total_angles - 1, int((self.roi_angle_max -
                                   angle_min) / angle_increment)
         )
-        # self.latest_roi_indexes = (idx_min, idx_max)
 
         if idx_max <= idx_min:
             # Degenerate ROI, nothing to do
@@ -153,8 +150,6 @@ class Obst_Class_Loc_Se(Node):
         valid_indexes = np.where(finite_mask & range_mask)[0]
 
         if len(valid_indexes) == 0:
-            # with self.data_lock:
-            #     self.latest_roi_obst_array = ObstDetArray()
             return None, [], []
 
         # Convert to Cartesian coordinates using valid indexes
@@ -163,7 +158,6 @@ class Obst_Class_Loc_Se(Node):
         x_val = roi_ranges[valid_indexes] * np.cos(angles)
         y_val = roi_ranges[valid_indexes] * np.sin(angles)
         points = np.vstack((x_val, y_val)).T
-        # self.latest_valid_points = points
 
         return points, roi_ranges, roi_intensities
     
@@ -176,9 +170,6 @@ class Obst_Class_Loc_Se(Node):
 
         n_clusters = len(set(labels)) - (1 if -1 in labels else 0) # counts unique clusters, excluding noise (-1)
         if n_clusters == 0:
-            # self.current_frame_clusters.clear()
-            # with self.data_lock:
-            #     self.latest_roi_obst_array = ObstDetArray()
             return None, 0
 
         return labels, n_clusters
@@ -196,29 +187,6 @@ class Obst_Class_Loc_Se(Node):
         self.pub_roi_scan.publish(roi_scan)
 
     # ############# Transformation from Source to Target Frame using tf2_ros Listener ############
-
-    # def tf_listen(self, source_frame, target_frame):
-    # # def tf_listen(self):
-    #     try:
-    #         # Use latest available transform (Time=0)
-    #         tf = self.tf_buffer.lookup_transform(
-    #             target_frame,  # to_frame
-    #             source_frame,  # from_frame
-    #             rclpy.time.Time(),  # Use latest available transform
-    #         )
-    #         # return tf.transform.translation, self.quat_to_rot_mat(tf.transform.rotation)
-    #         return tf
-    #     except Exception as e:
-    #         self.get_logger().info(
-    #                     f'Could not transform {target_frame} to {source_frame}: {e}')
-    #                     # f'Could not transform 7/laser_frame to map: {e}')
-    #         # return None, None
-    #         return None
-    
-    # def quat_to_rot_mat(self, quat):
-    #     """Convert quaternion to rotation matrix"""
-    #     mat4 = tf_trans.quaternion_matrix([quat.x, quat.y, quat.z, quat.w])
-    #     return mat4[:3, :3]  # Return only the 3x3
 
     def transform_sr_tr_frame(self, x, y, z, stamp, source_frame, target_frame):
         """
@@ -244,10 +212,14 @@ class Obst_Class_Loc_Se(Node):
                 transform = self.tf_buffer.lookup_transform(
                     target_frame, source_frame, rclpy.time.Time()
                 )
+                # self.get_logger().warning(
+                #         'Transformed with rclpy.time')
             else:
                 transform = self.tf_buffer.lookup_transform(
                     target_frame, source_frame, t
                 )
+                # self.get_logger().warning(
+                #         'Transformed with stamp')
         except Exception as e:
             self.get_logger().info(
                         f'Could not transform {target_frame} to {source_frame}: {e}')
@@ -264,45 +236,6 @@ class Obst_Class_Loc_Se(Node):
 
     ############################## Localization of Cluster Centroids in Map Frame ##############################
 
-    # def loc_cluster_centroids(self, points, labels):
-    #     """Compute centroids of clusters"""
-
-    #     # Transformation info from lidar_frame to global_frame
-    #     trans, rot_mat = self.tf_listen(self.lidar_frame, self.global_frame)
-    #     if trans is None or rot_mat is None:
-    #         self.get_logger().info("Failed to get transformation from lidar_frame to global_frame")
-    #         return
-        
-    #     for cluster_label in set(labels):
-    #         if cluster_label == -1: # Skip noise points
-    #             continue
-    #         cluster_points = points[labels == cluster_label]
-
-    #         if len(cluster_points) == 0:
-    #             continue
-
-    #         # Compute centroid of the cluster in laser_frame
-    #         cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0)
-
-    #         self.get_logger().info(f"Cluster {cluster_label} centroid in lidar_frame: ({cent_x_lidar}, {cent_y_lidar})")
-
-    #         # Transform to map frame
-    #         cent_x_map, cent_y_map = self.transform_to_map_frame(
-    #             cent_x_lidar, cent_y_lidar, trans, rot_mat
-    #         )
-
-    #         self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map})")
-
-    # def transform_to_map_frame(self, cent_x, cent_y, trans, rot_mat):
-    #     """Transform centroid coordinates from lidar_frame to global_frame"""
-
-    #     # Transform centroid coordinates
-    #     cent_x_map = rot_mat[0, 0] * cent_x + rot_mat[0, 1] * cent_y + trans.x
-    #     cent_y_map = rot_mat[1, 0] * cent_x + rot_mat[1, 1] * cent_y + trans.y
-
-    #     # self.get_logger().info(f"Centroid in map frame: ({cent_x_map}, {cent_y_map})")
-    #     return cent_x_map, cent_y_map
-
     def loc_cluster_centroids(self, points, labels, stamp):
         """
         Compute cluster centroids and transform them to the global frame.
@@ -318,8 +251,8 @@ class Obst_Class_Loc_Se(Node):
             if len(cluster_points) == 0:
                 continue
 
-            # Compute centroid of the cluster in laser_frame
-            cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0)
+            # Compute centroid of the cluster in laser_frame and round to 4 decimal places
+            cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0).round(4)
             self.get_logger().info(f"Cluster {cluster_label} centroid in lidar_frame: ({cent_x_lidar}, {cent_y_lidar})")
 
             # Transform to global frame
@@ -328,7 +261,8 @@ class Obst_Class_Loc_Se(Node):
             if cent_glb is None:
                 continue
 
-            cent_x_glb, cent_y_glb, cent_z_glb = cent_glb.point.x, cent_glb.point.y, cent_glb.point.z
+            # Centroid of the cluster in global frame and round to 4 decimal places
+            cent_x_glb, cent_y_glb, cent_z_glb = cent_glb.point.x.round(4), cent_glb.point.y.round(4), cent_glb.point.z.round(4)
             self.get_logger().info(f"Cluster {cluster_label} centroid in global_frame: ({cent_x_glb}, {cent_y_glb}, {cent_z_glb})") 
 
             centroids_glb.append({
@@ -350,19 +284,17 @@ class Obst_Class_Loc_Se(Node):
             return None
         
         clas_cent_glb = []
-        flag = 0
         for centroid in cent_in_glb:
             cent_x_glb, cent_y_glb, cent_z_glb = centroid["pt"]
-            # stamp = centroid["stamp"]
+            lidar_stamp = centroid["stamp"]
 
             # Transform centroid to camera intrinsic frame
-            # cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb, stamp, self.global_frame, self.camera_frame)
             cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb,
-                                                  self.current_detections_stamp,
+                                                lidar_stamp,
                                                   self.global_frame, self.camera_frame)
 
             if cent_cam is None:
-                self.get_logger().info(f"No cent_cam in clas_cluster_centroids()")
+                self.get_logger().info("No cent_cam in clas_cluster_centroids()")
                 continue
 
             # Classify based on the latest detections
@@ -371,15 +303,14 @@ class Obst_Class_Loc_Se(Node):
             if classified_label is not None:
                 clas_cent_glb.append({
                     "id": centroid["id"],
-                    # "stamp": stamp,
-                    "stamp": self.current_detections_stamp,
+                    "stamp": lidar_stamp,
                     "pt": (cent_x_glb, cent_y_glb, cent_z_glb),
                     "label": classified_label
                 })
 
         
         if len(clas_cent_glb) == 0:
-            self.get_logger().info(f"No centroids classified in clas_cluster_centroids()")
+            self.get_logger().info("No centroids classified in clas_cluster_centroids()")
             return None
         for cl_cent_glb in clas_cent_glb:
             self.get_logger().info(f"Centroid {cl_cent_glb['id']} classified as {cl_cent_glb['label']}")
@@ -420,12 +351,6 @@ class Obst_Class_Loc_Se(Node):
             remapped_id = self.remap.get(label_index, 0)
             class_name = self.custom_classes[remapped_id]
             return class_name
-            # idx = self.normalize_raw_id(raw_id)
-            # if idx is None:
-            #     return "UNKNOWN"
-            # mapped = self.remap.get(idx, 0)  # default UNKNOWN (0)
-            # class_name = self.custom_classes[mapped]
-            # return class_name
         
         return "UNKNOWN"  # If no match found, return UNKNOWN
 
@@ -452,23 +377,7 @@ class Obst_Class_Loc_Se(Node):
         u = int((x * self.fx / z) + self.cx)
         v = int((y * self.fy / z) + self.cy)
         return u, v
-    
-    # def normalize_raw_id(self, raw):
-    #     # int already?
-    #     if isinstance(raw, (int, np.integer)):
-    #         idx = int(raw)
-    #     else:
-    #         s = str(raw) if raw is not None else ""
-    #         try:
-    #             idx = int(s)            # numeric string
-    #         except ValueError:
-    #             if len(s) == 1:         # single-byte like "\x07"
-    #                 idx = ord(s)
-    #             elif s in self.labels:  # label name from labels.txt
-    #                 idx = self.labels.index(s)
-    #             else:
-    #                 return None
-    #     return idx if 0 <= idx < len(self.labels) else None
+
 
 def main(args=None):
     """
