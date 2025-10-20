@@ -16,6 +16,7 @@ from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped
 from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point
+from clas_loc_se.gnn_tracking_state_estimation import GNNMultiTracker3D
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
@@ -61,6 +62,10 @@ class Obst_Class_Loc_Se(Node):
         self.dbscan_eps = 0.15  # epsilon radius in meters
         self.dbscan_min_samples = 3
 
+        # timing parameter
+        self.last_time = 0.0
+        self.lidar_stamp = 0.0
+
         #### CLUSTER CLASSIFICATION PARAMETERS ####
         self.current_detections = None
         label_file_path = os.path.join(pkg_share, 'labels.txt')
@@ -72,12 +77,23 @@ class Obst_Class_Loc_Se(Node):
             remap_data = yaml.safe_load(f)
             self.remap = remap_data['remap']
             self.custom_classes = remap_data['custom_classes']
+
+        #### GNN TRACKING and STATE ESTIMATION PARAMETERS ####
+        self.tracker = GNNMultiTracker3D()
         
         # Camera intrinsic parameters
         self.fx = self.fy = self.cx = self.cy = None
-        
-    
-    def lidar_callback(self, msg):
+
+    def lidar_callback(self, msg:LaserScan):
+
+        # Computing the time difference(dt) using the header stamp
+        self.lidar_stamp = msg.header.stamp
+        current_time = self.lidar_stamp.sec + self.lidar_stamp.nanosec * 1e-9
+        if self.last_time <= 0.0:
+            self.last_time = current_time
+            return
+        dt = current_time - self.last_time
+        self.last_time = current_time
 
         # Extract ROI points with time
         points, roi_ranges, roi_intensities = self.extract_roi_points(msg)
@@ -95,17 +111,42 @@ class Obst_Class_Loc_Se(Node):
         self.get_logger().info(f"No. of clusters formed:{n_clusters}")
         
         # Localize cluster centroids in global frame
-        centroids_in_global = self.loc_cluster_centroids(points, labels, msg.header.stamp)
+        centroids_in_global = self.loc_cluster_centroids(points, labels)
 
         if centroids_in_global is None:
             self.get_logger().info("No centroids found in global frame")
             return
         
-        # Classify cluster centroids in camera intrinsic frame
-        classified_centroids_glb = self.clas_cluster_centroids(centroids_in_global)
+        # Combine all current measurement data of the current frame
+        current_meas = []
+        for cent_glb in centroids_in_global:
+            current_meas.append(cent_glb['pt'])
+
+        # Tracking, State Estimation and Classification
+        self.tracker.update_dt(dt)
+        tracks = self.tracker.main_track_processor(current_meas)
+        for tr in tracks:
+            # Performs obstacle classification of the track
+            track_class_name = self.clas_tracks(tr)
+            self.tracker.set_track_classification(tr['track_id'], track_class_name)
+
+            def fmt(v):
+                return f"{v:.4f}" if isinstance(v, (float, int)) else None
+            
+            self.get_logger().info(f"  track_id={tr['track_id']:2d} "
+                                   f"CLASS = {tr['class_name']}  "
+                                   f"state={tr['state']:<7}  "
+                                   f"meas=({fmt(tr['meas_x'])}, {fmt(tr['meas_y'])}, {fmt(tr['meas_z'])}) "
+                                   f"kal=({tr['kal_x']:.4f}, {tr['kal_y']:.4f}, {tr['kal_z']:.4f})  "
+                                   f"vel=({tr['kal_vx']:.4f}, {tr['kal_vy']:.4f}, {tr['kal_vz']:.4f})  "
+                                   f"({'CONF' if tr['confirmed'] else 'TENT'}) "
+                                   f"misses={tr['misses']}"
+                                   )
 
     def detection_callback(self, msg):
-
+        """
+        Callback to receive the latest Detectnet information
+        """
         self.current_detections = msg.detections
     
     def camera_info_callback(self, msg):
@@ -116,7 +157,6 @@ class Obst_Class_Loc_Se(Node):
         self.fy = msg.k[4]
         self.cx = msg.k[2]
         self.cy = msg.k[5]
-
     
     ############################## Helper Functions for Lidar Callback ##############################
     
@@ -186,7 +226,7 @@ class Obst_Class_Loc_Se(Node):
         roi_scan.intensities = roi_intensities if len(roi_intensities) else []
         self.pub_roi_scan.publish(roi_scan)
 
-    # ############# Transformation from Source to Target Frame using tf2_ros Listener ############
+    ############################## Transformation from Source to Target Frame using tf2_ros Listener ##############################
 
     def transform_sr_tr_frame(self, x, y, z, stamp, source_frame, target_frame):
         """
@@ -236,7 +276,7 @@ class Obst_Class_Loc_Se(Node):
 
     ############################## Localization of Cluster Centroids in Map Frame ##############################
 
-    def loc_cluster_centroids(self, points, labels, stamp):
+    def loc_cluster_centroids(self, points, labels):
         """
         Compute cluster centroids and transform them to the global frame.
         """
@@ -251,83 +291,65 @@ class Obst_Class_Loc_Se(Node):
             if len(cluster_points) == 0:
                 continue
 
-            # Compute centroid of the cluster in laser_frame and round to 4 decimal places
-            cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0).round(4)
+            # Compute centroid of the cluster in laser_frame
+            cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0)
             self.get_logger().info(f"Cluster {cluster_label} centroid in lidar_frame: ({cent_x_lidar}, {cent_y_lidar})")
 
             # Transform to global frame
-            cent_glb = self.transform_sr_tr_frame(cent_x_lidar, cent_y_lidar, None, stamp, self.lidar_frame, self.global_frame)
+            cent_glb = self.transform_sr_tr_frame(cent_x_lidar, cent_y_lidar, None, self.lidar_stamp, self.lidar_frame, self.global_frame)
 
             if cent_glb is None:
                 continue
 
-            # Centroid of the cluster in global frame and round to 4 decimal places
-            cent_x_glb, cent_y_glb, cent_z_glb = cent_glb.point.x.round(4), cent_glb.point.y.round(4), cent_glb.point.z.round(4)
-            self.get_logger().info(f"Cluster {cluster_label} centroid in global_frame: ({cent_x_glb}, {cent_y_glb}, {cent_z_glb})") 
+            # Centroid of the cluster in global frame
+            cent_x_glb = float(cent_glb.point.x)
+            cent_y_glb = float(cent_glb.point.y)
+            cent_z_glb = float(cent_glb.point.z)
+            # self.get_logger().info(f"Cluster {cluster_label} centroid in global_frame: ({cent_x_glb}, {cent_y_glb}, {cent_z_glb})")
 
             centroids_glb.append({
                 "id": cluster_label,
-                "stamp": stamp,
                 "pt": (cent_x_glb, cent_y_glb, cent_z_glb)
             })
         # self.get_logger().info(f"No. of centroids in global before return in loc_cluster_centroids = {len(centroids_glb)}")
         return centroids_glb or None
 
-    ############################## Classification of Cluster Centroids in Camera Intrinsic Frame ##############################
+    ############################## Classification of Tracks in Camera Intrinsic Frame ##############################
 
-    def clas_cluster_centroids(self, cent_in_glb):
+    def clas_tracks(self, track_in_glb):
         """
-        Classify each centroid based on the latest detections.
+        Classify each tracks based on the latest detections.
         """
         if self.current_detections is None:
             self.get_logger().info("No current detections available for classification")
             return None
         
-        clas_cent_glb = []
-        for centroid in cent_in_glb:
-            cent_x_glb, cent_y_glb, cent_z_glb = centroid["pt"]
-            lidar_stamp = centroid["stamp"]
+        tr_x_glb, tr_y_glb, tr_z_glb = track_in_glb['kal_x'], track_in_glb['kal_y'], track_in_glb['kal_z']
 
-            # Transform centroid to camera intrinsic frame
-            cent_cam = self.transform_sr_tr_frame(cent_x_glb, cent_y_glb, cent_z_glb,
-                                                lidar_stamp,
-                                                  self.global_frame, self.camera_frame)
-
-            if cent_cam is None:
-                self.get_logger().info("No cent_cam in clas_cluster_centroids()")
-                continue
-
-            # Classify based on the latest detections
-            classified_label = self.classify_centroid(cent_cam)
-
-            if classified_label is not None:
-                clas_cent_glb.append({
-                    "id": centroid["id"],
-                    "stamp": lidar_stamp,
-                    "pt": (cent_x_glb, cent_y_glb, cent_z_glb),
-                    "label": classified_label
-                })
-
+        # Transform track to camera intrinsic frame
+        track_cam = self.transform_sr_tr_frame(tr_x_glb, tr_y_glb, tr_z_glb,
+                                                        self.lidar_stamp,
+                                                        self.global_frame, self.camera_frame)
+        if track_cam is None:
+            self.get_logger().info("No track_cam in clas_tracks()")
         
-        if len(clas_cent_glb) == 0:
-            self.get_logger().info("No centroids classified in clas_cluster_centroids()")
-            return None
-        for cl_cent_glb in clas_cent_glb:
-            self.get_logger().info(f"Centroid {cl_cent_glb['id']} classified as {cl_cent_glb['label']}")
-        
-        return clas_cent_glb
+        # Classify based on the latest detections
+        return self.classify_track(track_cam)
     
-    def classify_centroid(self, cent_cam):
+    def classify_track(self, tr_cam):
         """
-        Given a centroid already transformed into the camera optical frame,
+        Given a track already transformed into the camera optical frame,
         project to pixel and match with the latest 2D detections.
         Returns a final label string (after remap) or None.
         """
+        if self.current_detections is None or len(self.current_detections) == 0:
+            return "UNKNOWN"
+
         # Project to pixel_coordinates
-        pixel_coords = self.project_to_pixel(cent_cam)
+        pixel_coords = self.project_to_pixel(tr_cam)
         if pixel_coords is None:
             return None
-        
+
         u, v = pixel_coords
 
         for detection in self.current_detections:
@@ -355,10 +377,10 @@ class Obst_Class_Loc_Se(Node):
         return "UNKNOWN"  # If no match found, return UNKNOWN
 
     
-    def project_to_pixel(self, cent_cam):
+    def project_to_pixel(self, tr_cam):
         """
         Project a camera-frame 3D point to image pixel using intrinsics.
-        Expects cent_cam in the *camera optical* frame.
+        Expects tr_cam in the *camera optical* frame.
         Returns (u, v) ints, or None if intrinsics missing / behind camera.
         """
         if self.fx is None or self.fy is None or self.cx is None or self.cy is None:
@@ -366,7 +388,7 @@ class Obst_Class_Loc_Se(Node):
             return None
         
         # Extract 3D coordinates
-        x, y, z = float(cent_cam.point.x), float(cent_cam.point.y), float(cent_cam.point.z)
+        x, y, z = float(tr_cam.point.x), float(tr_cam.point.y), float(tr_cam.point.z)
 
         # Check if point is behind the camera
         if z <= 0:
