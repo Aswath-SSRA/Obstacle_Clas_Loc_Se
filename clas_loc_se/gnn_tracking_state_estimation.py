@@ -85,8 +85,9 @@ class Track3D:
         # Compute the Magnitude of the velocity vector using the 3D Pythagorean theorem
         speed = math.sqrt(vx*vx + vy*vy + vz*vz)
 
+        # Total Velocity Uncertainty
         Pv = float(self.kf.P[3, 3] + self.kf.P[4, 4] + self.kf.P[5, 5])
-        # Compute the Standard Deviation of the combined velocity variance
+        # Compute the Velocity Standard Deviation
         vel_std = math.sqrt(max(Pv, 1e-12))
         conf_ratio = speed / max(vel_std, 1e-9)
 
@@ -254,14 +255,16 @@ class GNNMultiTracker3D:
                 meas_x, meas_y, meas_z = map(float, tr.last_meas_xyz)
             else:
                 meas_x = meas_y = meas_z = None
-
-            # Position covariance block P_pos (3x3) from Posterior Uncertainty Cov_Mat (6x6)
+            
+            # Position covariance block P_pos (3x3)
             P_pos = tr.kf.P[:3, :3].copy()
+            # Velocity covariance block P_pos (3x3)
+            P_vel = tr.kf.P[3:6, 3:6].copy()
 
             tracks_per_frame.append(dict(track_id=tid,
                                          confirmed=tr.confirmed,
                                          misses=tr.misses,
-                                         # Raw pose measurement
+                                         # Raw position measurement
                                          meas_x=meas_x, meas_y=meas_y, meas_z=meas_z,
                                          # Filtered pose (Kalman)
                                          kal_x=x, kal_y=y, kal_z=z, kal_vx=vx, kal_vy=vy, kal_vz=vz,
@@ -269,10 +272,14 @@ class GNNMultiTracker3D:
                                          state=tr.state,
                                          # Track Classification
                                          class_name = tr.classification,
-                                         # Position covariance matrix for uncertainty ellipsoid visualization
+                                         # Position covariance
                                          Pxx=float(P_pos[0,0]), Pxy=float(P_pos[0,1]), Pxz=float(P_pos[0,2]),
                                          Pyx=float(P_pos[1,0]), Pyy=float(P_pos[1,1]), Pyz=float(P_pos[1,2]),
                                          Pzx=float(P_pos[2,0]), Pzy=float(P_pos[2,1]), Pzz=float(P_pos[2,2]),
+                                         # Velocity covariance
+                                         Vxx=float(P_vel[0,0]), Vxy=float(P_vel[0,1]), Vxz=float(P_vel[0,2]),
+                                         Vyx=float(P_vel[1,0]), Vyy=float(P_vel[1,1]), Vyz=float(P_vel[1,2]),
+                                         Vzx=float(P_vel[2,0]), Vzy=float(P_vel[2,1]), Vzz=float(P_vel[2,2]),
                                         ))
         return tracks_per_frame
     
@@ -370,7 +377,7 @@ def create_kalman_filter_3d(dt: float, meas_std: float = 0.03, accel_var: float 
     # Process noise (CV3D)
     kf.Q = _build_process_noise_3d(dt, accel_var)
 
-    # Initial Posterior Uncertainity Covariance: assumed pos ~ 0.1m, vel ~ 1 m/s
+    # Initial Posterior State Covariance: assumed pos ~ 0.1m, vel ~ 1 m/s
     kf.P = np.diag([0.10**2, 0.10**2, 0.10**2, 1.0**2, 1.0**2, 1.0**2]).astype(float)
     return kf
 
@@ -428,3 +435,35 @@ if __name__ == "__main__":
                   f"({'CONF' if tr['confirmed'] else 'TENT'}) "
                   f"misses={tr['misses']}"
                   )
+            
+            # # Visualize the posterior state covariance P (6x6)
+            # P = tracker.tracks[tr['track_id']].kf.P
+            # print("    P (state covariance 6x6):\n", P)
+
+            # # Sub-blocks
+            # P_pos   = P[:3, :3]      # position covariance
+            # P_cross = P[:3, 3:6]     # position-velocity cross covariance
+            # P_vel   = P[3:6, 3:6]    # velocity covariance
+            # print("    P_pos (3x3):\n", P_pos)
+            # print("    P_cross (3x3):\n", P_cross)
+            # print("    P_vel (3x3):\n", P_vel)
+
+            # # Exact 3x3 chunks for ROS covariances:
+            # pose_cov_block  = [P[0,0], P[0,1], P[0,2], P[1,0], P[1,1], P[1,2], P[2,0], P[2,1], P[2,2]]
+            # twist_cov_block = [P[3,3], P[3,4], P[3,5], P[4,3], P[4,4], P[4,5], P[5,3], P[5,4], P[5,5]]
+            # print("    pose 3x3 block (row-major):", pose_cov_block)
+            # print("    twist 3x3 block (row-major):", twist_cov_block)
+
+            # P = tracker.tracks[tr['track_id']].kf.P
+            # P_pos = P[:3,:3]; P_vel = P[3:,3:]
+
+            # # Position Standard Deviation
+            # sig_pos = tuple(math.sqrt(P_pos[i,i]) for i in range(3))
+            # # Velocity Standard Deviation
+            # sig_vel = tuple(math.sqrt(P_vel[i,i]) for i in range(3))
+            # # Total Position Uncertainty
+            # tr_pos = float(P_pos.trace())
+            # # Total Velocity Uncertainty
+            # tr_vel = float(P_vel.trace())
+
+            # print(f"sig_pos (m)={sig_pos}, sig_vel (m/s)={sig_vel}, trace(P_pos)={tr_pos:.4g}, trace(P_vel)={tr_vel:.4g}\n")
