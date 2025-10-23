@@ -17,6 +17,7 @@ from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped
 from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point
 from clas_loc_se.gnn_tracking_state_estimation import GNNMultiTracker3D
+from obst_clas_loc_se_msgs.msg import TrackArray, Track
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
@@ -41,6 +42,8 @@ class Obst_Class_Loc_Se(Node):
         # Publishers
         self.pub_roi_scan = self.create_publisher(
             LaserScan, "/roi_cam_scan", 10)
+        self.pub_tracks = self.create_publisher(
+            TrackArray, "/tracks", 10)
         
         #### TF LISTENER  PARAMETERS ####
         self.tf_buffer = Buffer()
@@ -97,6 +100,7 @@ class Obst_Class_Loc_Se(Node):
 
         # Extract ROI points with time
         points, roi_ranges, roi_intensities = self.extract_roi_points(msg)
+        # Publish lidar points in ROI
         self._publish_roi(msg, roi_ranges, roi_intensities)
 
         # If no valid Cartesian points, skip clustering
@@ -142,6 +146,9 @@ class Obst_Class_Loc_Se(Node):
                                    f"({'CONF' if tr['confirmed'] else 'TENT'}) "
                                    f"misses={tr['misses']}"
                                    )
+        # Publish tracks in the current frame
+        self._publish_tracks(tracks)
+        
 
     def detection_callback(self, msg):
         """
@@ -161,7 +168,9 @@ class Obst_Class_Loc_Se(Node):
     ############################## Helper Functions for Lidar Callback ##############################
     
     def extract_roi_points(self, msg):
-        """Extract and filter points within ROI"""
+        """
+        Extract and filter points within ROI
+        """
         angle_min = msg.angle_min
         angle_increment = msg.angle_increment
         total_angles = len(msg.ranges)
@@ -202,7 +211,9 @@ class Obst_Class_Loc_Se(Node):
         return points, roi_ranges, roi_intensities
     
     def perform_clustering(self, points):
-        """Perform DBSCAN clustering on points"""
+        """
+        Perform DBSCAN clustering on points
+        """
         dbscan = DBSCAN(
             eps=self.dbscan_eps,
             min_samples=self.dbscan_min_samples)
@@ -215,6 +226,9 @@ class Obst_Class_Loc_Se(Node):
         return labels, n_clusters
     
     def _publish_roi(self, msg, roi_ranges, roi_intensities):
+        """
+        Publish the lidar points present in ROI
+        """
         roi_scan = LaserScan()
         roi_scan.header = msg.header
         roi_scan.angle_min = self.roi_angle_min
@@ -225,6 +239,58 @@ class Obst_Class_Loc_Se(Node):
         roi_scan.ranges = list(map(float, roi_ranges)) if len(roi_ranges) else []
         roi_scan.intensities = roi_intensities if len(roi_intensities) else []
         self.pub_roi_scan.publish(roi_scan)
+    
+    def _publish_tracks(self, tracks):
+        """
+        Publish the tracks in the current frame
+        """
+        tr_array = TrackArray()
+        tr_array.header.stamp = self.lidar_stamp
+        tr_array.header.frame_id = self.global_frame
+        tr_array.no_of_tracks = len(tracks)
+        for track in tracks:
+            tr = Track()
+            tr.track_id = track['track_id']
+            tr.obs_classification = str(track['class_name'])
+            tr.obs_state = str(track['state'])
+
+            tr.raw_meas.x = float(track['meas_x']) if track['meas_x'] is not None else float('nan')
+            tr.raw_meas.y = float(track['meas_y']) if track['meas_y'] is not None else float('nan')
+            tr.raw_meas.z = float(track['meas_z']) if track['meas_z'] is not None else float('nan')
+
+            tr.kalman_odom.header.stamp = self.lidar_stamp
+            tr.kalman_odom.header.frame_id = self.global_frame
+            tr.kalman_odom.child_frame_id = f"Track_{track['track_id']}"
+
+            kal_position = tr.kalman_odom.pose.pose.position
+            kal_position.x = track['kal_x']
+            kal_position.y = track['kal_y']
+            kal_position.z = track['kal_z']
+
+            kal_orient = tr.kalman_odom.pose.pose.orientation
+            kal_orient.x = kal_orient.y = kal_orient.z = 0.0
+            kal_orient.w = 1.0
+
+            kal_tw_linear = tr.kalman_odom.twist.twist.linear
+            kal_tw_linear.x = track['kal_vx']
+            kal_tw_linear.y = track['kal_vy']
+            kal_tw_linear.z = track['kal_vz']
+
+            pose_cov = tr.kalman_odom.pose.covariance
+            pose_cov[:] = [0.0]*36
+            pose_cov[0] = track['Pxx']; pose_cov[1] = track['Pxy']; pose_cov[2] = track['Pxz']
+            pose_cov[6] = track['Pyx']; pose_cov[7] = track['Pyy']; pose_cov[8] = track['Pyz']
+            pose_cov[12] = track['Pzx']; pose_cov[13] = track['Pzy']; pose_cov[14] = track['Pzz']
+
+            twist_cov = tr.kalman_odom.twist.covariance
+            twist_cov[:] = [0.0]*36
+            twist_cov[0] = track['Vxx']; twist_cov[1] = track['Vxy']; twist_cov[2] = track['Vxz']
+            twist_cov[6] = track['Vyx']; twist_cov[6] = track['Vyy']; twist_cov[8] = track['Vyz']
+            twist_cov[12] = track['Vzx']; twist_cov[13] = track['Vzy']; twist_cov[14] = track['Vzz']
+
+            tr_array.tracks.append(tr)
+        
+        self.pub_tracks.publish(tr_array)
 
     ############################## Transformation from Source to Target Frame using tf2_ros Listener ##############################
 
