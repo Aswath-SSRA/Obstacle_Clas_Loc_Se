@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 from filterpy.kalman import KalmanFilter
 from scipy.optimize import linear_sum_assignment
+from geometry_msgs.msg import PoseWithCovariance, TwistWithCovariance
 
 ############################## TUNABLE GNN / GATING PARAMETERS ##############################
 
@@ -38,8 +39,11 @@ class Track3D:
     misses: int = 0
     confirmed: bool = False
     last_meas_xyz: Optional[np.ndarray] = None
+    last_meas_xyz_glb: Optional[np.ndarray] = None
     classification: str = "UNKNOWN" # default class name until classification process in main.py
-    # Motion state helpers
+    # Motion state helpers in global frame
+    pose_cov_glb: Optional[PoseWithCovariance] = None
+    twist_cov_glb: Optional[TwistWithCovariance] = None
     state: str = "STATIC"      # "STATIC" or "DYNAMIC"
     pos_history: deque = None  # stores recent (x, y, z) for jitter
 
@@ -63,11 +67,49 @@ class Track3D:
         self.kf.P = P_prior
         self.kf.update(z)
         self.last_meas_xyz = z.copy()
+    
+    @property
+    def position_car(self) -> Tuple[float, float, float]:
+        """
+        Track Position in car_frame
+        """
+        return float(self.kf.x[0]), float(self.kf.x[1]), float(self.kf.x[2])
+    
+    @property
+    def position_glb(self) -> Tuple[float, float, float]:
+        """
+        Track Position in global_frame
+        """
+        if self.pose_cov_glb is not None:
+            return float(self.pose_cov_glb.pose.position.x), float(self.pose_cov_glb.pose.position.y), float(self.pose_cov_glb.pose.position.z)
+        else:
+            return None
 
+    @property
+    def velocity_car(self) -> Tuple[float, float, float]:
+        """
+        Track Velocity in car_frame
+        """
+        return float(self.kf.x[3]), float(self.kf.x[4]), float(self.kf.x[5])
+    
+    @property
+    def velocity_glb(self) -> Tuple[float, float, float]:
+        """
+        Track Velocity in global_frame
+        """
+        if self.twist_cov_glb is not None:
+            return float(self.twist_cov_glb.twist.linear.x), float(self.twist_cov_glb.twist.linear.y), float(self.twist_cov_glb.twist.linear.z)
+        else:
+            return None
+
+    # State Estimation of the track in GLOBAL Frame
     def push_history(self):
-        self.pos_history.append((float(self.kf.x[0]),
-                                 float(self.kf.x[1]),
-                                 float(self.kf.x[2])))
+        """
+        Track History Maintanence in Global Frame
+        """
+        self.pos_history.append((self.pose_cov_glb.pose.position.x,
+                                 self.pose_cov_glb.pose.position.y,
+                                 self.pose_cov_glb.pose.position.z))
 
     def classify_motion(self,
                         dyn_speed_thresh: float = DYN_SPEED_THRESH,
@@ -81,12 +123,14 @@ class Track3D:
           => confidence ratio: speed / sqrt(P_vx + P_vy + P_vz)
           => recent 3D position jitter as stabilizer
         """
-        vx, vy, vz = float(self.kf.x[3]), float(self.kf.x[4]), float(self.kf.x[5])
+        tw_lin_glb = self.twist_cov_glb.twist.linear
+        vx, vy, vz = float(tw_lin_glb.x), float(tw_lin_glb.y), float(tw_lin_glb.z)
         # Compute the Magnitude of the velocity vector using the 3D Pythagorean theorem
         speed = math.sqrt(vx*vx + vy*vy + vz*vz)
 
         # Total Velocity Uncertainty
-        Pv = float(self.kf.P[3, 3] + self.kf.P[4, 4] + self.kf.P[5, 5])
+        tw_cov_glb = list(self.twist_cov_glb.covariance)
+        Pv = float(tw_cov_glb[0] + tw_cov_glb[7] + tw_cov_glb[14])
         # Compute the Velocity Standard Deviation
         vel_std = math.sqrt(max(Pv, 1e-12))
         conf_ratio = speed / max(vel_std, 1e-9)
@@ -113,14 +157,6 @@ class Track3D:
         if jitter <= pos_jitter_thresh:
             self.state = "STATIC"
         # else keep previous to avoid flip-flops
-
-    @property
-    def position(self) -> Tuple[float, float, float]:
-        return float(self.kf.x[0]), float(self.kf.x[1]), float(self.kf.x[2])
-
-    @property
-    def velocity(self) -> Tuple[float, float, float]:
-        return float(self.kf.x[3]), float(self.kf.x[4]), float(self.kf.x[5])
 
 
 ############################## TRACKER MANAGER (3D) ##############################
@@ -237,59 +273,136 @@ class GNNMultiTracker3D:
             if tr.misses > self.max_misses:
                 del self.tracks[tid]
 
-        # Motion classification and snapshot
+        # Snapshot of the estimated track data in car_frame
         tracks_per_frame = []
         for tid, tr in sorted(self.tracks.items()):
+
+            # Filtered state vector in car_frame
+            x_car, y_car, z_car = tr.position_car
+            vx_car, vy_car, vz_car = tr.velocity_car
+
+            # Filtered position in global_frame
+            if tr.position_glb is not None:
+                x_glb, y_glb, z_glb = tr.position_glb
+            else:
+                x_glb = y_glb = z_glb = None
+            
+            # Filtered velocity in global_frame
+            if tr.velocity_glb is not None:
+                vx_glb, vy_glb, vz_glb = tr.velocity_glb
+            else:
+                vx_glb = vy_glb = vz_glb = None
+
+            # Measured position used for this track in car_frame
+            if tr.last_meas_xyz is not None:
+                raw_x_car, raw_y_car, raw_z_car = map(float, tr.last_meas_xyz)
+            else:
+                raw_x_car = raw_y_car = raw_z_car = None
+
+            # Measured position used for this track in global_frame
+            if tr.last_meas_xyz_glb is not None:
+                raw_x_glb, raw_y_glb, raw_z_glb = map(float, tr.last_meas_xyz_glb)
+            else:
+                raw_x_glb = raw_y_glb = raw_z_glb = None
+
+            if tr.classification is not None:
+                tr_cls_name = tr.classification
+            else:
+                tr_cls_name = "UNKNOWN"
+            
+            # Position covariance block in car_frame
+            P_pos_car = tr.kf.P[:3, :3].copy()
+            # Velocity covariance block in car_frame
+            P_vel_car = tr.kf.P[3:6, 3:6].copy()
+
+            # Position covariance block in global_frame
+            if tr.pose_cov_glb is not None:
+                P_pos_glb = tr.pose_cov_glb.covariance
+            else:
+                P_pos_glb = [0.0] * 36
+            # Velocity covariance block in global_frame
+            if tr.twist_cov_glb is not None:
+                P_vel_glb = np.asarray(tr.twist_cov_glb.covariance, dtype=float).reshape(6, 6)
+            else:
+                P_vel_glb = np.zeros((6, 6), dtype=float)
+
+            tracks_per_frame.append(dict(track_id=tid,
+                                         confirmed=tr.confirmed,
+                                         misses=tr.misses,
+                                         # Raw position measurement in car_frame
+                                         meas_x_car=raw_x_car, meas_y_car=raw_y_car, meas_z_car=raw_z_car,
+                                         # Raw position measurement in global_frame
+                                         meas_x_glb=raw_x_glb, meas_y_glb=raw_y_glb, meas_z_glb=raw_z_glb,
+                                         # Filtered pose in car_frame(Kalman)
+                                         kal_x_car=x_car, kal_y_car=y_car, kal_z_car=z_car, kal_vx_car=vx_car, kal_vy_car=vy_car, kal_vz_car=vz_car,
+                                         # Filtered position in global_frame(Kalman)
+                                         kal_x_glb=x_glb, kal_y_glb=y_glb, kal_z_glb=z_glb, kal_vx_glb=vx_glb, kal_vy_glb=vy_glb, kal_vz_glb=vz_glb,
+                                         # Estimated State
+                                         state=tr.state,
+                                         # Track Classification
+                                         class_name = tr_cls_name,
+                                         # Position covariance in car_frame
+                                         Pxx_car=float(P_pos_car[0,0]), Pxy_car=float(P_pos_car[0,1]), Pxz_car=float(P_pos_car[0,2]),
+                                         Pyx_car=float(P_pos_car[1,0]), Pyy_car=float(P_pos_car[1,1]), Pyz_car=float(P_pos_car[1,2]),
+                                         Pzx_car=float(P_pos_car[2,0]), Pzy_car=float(P_pos_car[2,1]), Pzz_car=float(P_pos_car[2,2]),
+                                         # Velocity covariance in car_frame
+                                         Vxx_car=float(P_vel_car[0,0]), Vxy_car=float(P_vel_car[0,1]), Vxz_car=float(P_vel_car[0,2]),
+                                         Vyx_car=float(P_vel_car[1,0]), Vyy_car=float(P_vel_car[1,1]), Vyz_car=float(P_vel_car[1,2]),
+                                         Vzx_car=float(P_vel_car[2,0]), Vzy_car=float(P_vel_car[2,1]), Vzz_car=float(P_vel_car[2,2]),
+                                         # Position covariance in global_frame
+                                         Pxx_glb=float(P_pos_glb[0]), Pxy_glb=float(P_pos_glb[1]), Pxz_glb=float(P_pos_glb[2]),
+                                         Pyx_glb=float(P_pos_glb[6]), Pyy_glb=float(P_pos_glb[7]), Pyz_glb=float(P_pos_glb[8]),
+                                         Pzx_glb=float(P_pos_glb[12]), Pzy_glb=float(P_pos_glb[13]), Pzz_glb=float(P_pos_glb[14]),
+                                         # Velocity covariance in global frame
+                                         Vxx_glb=float(P_vel_glb[0,0]), Vxy_glb=float(P_vel_glb[0,1]), Vxz_glb=float(P_vel_glb[0,2]),
+                                         Vyx_glb=float(P_vel_glb[1,0]), Vyy_glb=float(P_vel_glb[1,1]), Vyz_glb=float(P_vel_glb[1,2]),
+                                         Vzx_glb=float(P_vel_glb[2,0]), Vzy_glb=float(P_vel_glb[2,1]), Vzz_glb=float(P_vel_glb[2,2]),
+                                        ))
+        return tracks_per_frame
+    
+    def set_track_last_meas_xyz_glb(self, track_id: int, meas_xyz: Tuple[float, float, float]) -> None:
+        """
+        Store last measurement data of the track in global frame
+        """
+        tr = self.tracks.get(track_id)
+        if tr is not None:
+            tr.last_meas_xyz_glb = np.array(meas_xyz, dtype=float)
+    
+    def set_track_classification(self, track_id: int, class_name: str) -> None:
+        """
+        Classification of the track based on Detectnet information in main.py
+        """
+        tr = self.tracks.get(track_id)
+        if tr is not None:
+            tr.classification = class_name
+    
+    def set_track_pose_cov_in_glb(self, track_id: int, pose_cov: PoseWithCovariance):
+        """
+        Store the transformed Pose with Covariance in Global Frame
+        """
+        tr = self.tracks.get(track_id)
+        if tr is not None:
+            tr.pose_cov_glb = pose_cov
+
+    def set_track_twist_cov_in_glb(self, track_id: int, twist_cov: TwistWithCovariance):
+        """
+        Store the transformed Twist with Covariance in Global Frame
+        """
+        tr = self.tracks.get(track_id)
+        if tr is not None:
+            tr.twist_cov_glb = twist_cov
+    
+    def set_track_state_estimation(self, track_id: int) -> None:
+        """
+        State Estimation of the track based on transformed track data
+        """
+        tr = self.tracks.get(track_id)
+        if tr is not None:
             tr.push_history()
             tr.classify_motion(dyn_speed_thresh=self.dyn_speed_thresh,
                                dyn_conf_ratio=self.dyn_conf_ratio,
                                pos_jitter_thresh=self.pos_jitter_thresh,
                                min_history=3)
-
-            # Filtered state vector (Kalman)
-            x, y, z = tr.position
-            vx, vy, vz = tr.velocity
-
-            # Measured position used for this track in this frame
-            if tr.last_meas_xyz is not None:
-                meas_x, meas_y, meas_z = map(float, tr.last_meas_xyz)
-            else:
-                meas_x = meas_y = meas_z = None
-            
-            # Position covariance block P_pos (3x3)
-            P_pos = tr.kf.P[:3, :3].copy()
-            # Velocity covariance block P_pos (3x3)
-            P_vel = tr.kf.P[3:6, 3:6].copy()
-
-            tracks_per_frame.append(dict(track_id=tid,
-                                         confirmed=tr.confirmed,
-                                         misses=tr.misses,
-                                         # Raw position measurement
-                                         meas_x=meas_x, meas_y=meas_y, meas_z=meas_z,
-                                         # Filtered pose (Kalman)
-                                         kal_x=x, kal_y=y, kal_z=z, kal_vx=vx, kal_vy=vy, kal_vz=vz,
-                                         # Estimated State
-                                         state=tr.state,
-                                         # Track Classification
-                                         class_name = tr.classification,
-                                         # Position covariance
-                                         Pxx=float(P_pos[0,0]), Pxy=float(P_pos[0,1]), Pxz=float(P_pos[0,2]),
-                                         Pyx=float(P_pos[1,0]), Pyy=float(P_pos[1,1]), Pyz=float(P_pos[1,2]),
-                                         Pzx=float(P_pos[2,0]), Pzy=float(P_pos[2,1]), Pzz=float(P_pos[2,2]),
-                                         # Velocity covariance
-                                         Vxx=float(P_vel[0,0]), Vxy=float(P_vel[0,1]), Vxz=float(P_vel[0,2]),
-                                         Vyx=float(P_vel[1,0]), Vyy=float(P_vel[1,1]), Vyz=float(P_vel[1,2]),
-                                         Vzx=float(P_vel[2,0]), Vzy=float(P_vel[2,1]), Vzz=float(P_vel[2,2]),
-                                        ))
-        return tracks_per_frame
-    
-    def set_track_classification(self, track_id: int, class_name: str) -> None:
-        """
-        CLassification of the track based on Detectnet information in main.py
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.classification = class_name
     
     def _make_F(self, dt: float) -> np.ndarray:
         F = np.eye(6, dtype=float)
