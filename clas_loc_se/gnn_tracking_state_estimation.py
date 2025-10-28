@@ -22,11 +22,11 @@ MAX_MISSES     = 2          # delete after > 2 consecutive track misses
 CONFIRM_HITS   = 2          # initial tent => confirmed at the 2nd hits
 
 # Motion state tuning
-DYN_SPEED_THRESH  = 0.02    # m/s
-DYN_CONF_RATIO    = 1.5     # speed must be > 1.5× vel_std
+DYN_SPEED_THRESH  = 0.12    # m/s
+DYN_CONF_RATIO    = 1.2     # speed must be > 1.2 × vel_std
 POS_JITTER_THRESH = 0.03    # meters of recent position jitter
-MAX_POS_HIST_LEN  = 6       # max frames of position history
-DISP_THRESH       = 0.10    # meters of end-to-start displacement over window
+MAX_POS_HIST_LEN  = 8       # max frames of position history
+DISP_THRESH       = 0.18    # meters of end-to-start displacement over window
 
 
 ############################## TRACK CLASS (3D) ##############################
@@ -46,10 +46,16 @@ class Track3D:
     twist_cov_glb: Optional[TwistWithCovariance] = None
     state: str = "STATIC"      # "STATIC" or "DYNAMIC"
     pos_history: deque = None  # stores recent (x, y, z) for jitter
+    speed_ema: float = 0.0      # EMA of speed in global frame
+    streak_dyn: int = 0         # consecutive "go dynamic" votes
+    streak_sta: int = 0         # consecutive "go static" votes
 
     def __post_init__(self):
         if self.pos_history is None:
             self.pos_history = deque(maxlen=MAX_POS_HIST_LEN)
+        self.speed_ema = 0.0
+        self.streak_dyn = 0
+        self.streak_sta = 0
 
     def predict_prior(self) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -116,24 +122,35 @@ class Track3D:
                         dyn_conf_ratio: float = DYN_CONF_RATIO,
                         pos_jitter_thresh: float = POS_JITTER_THRESH,
                         min_history: int = 3,
-                        disp_thresh: float = DISP_THRESH):
+                        disp_thresh: float = DISP_THRESH,
+                        v_enter: float = 0.15,     # ENTER dynamic if EMA > 0.15 m/s
+                        v_exit: float = 0.08,      # EXIT  dynamic if EMA < 0.08 m/s
+                        streak_needed: int = 3,
+                        ema_alpha: float = 0.3):
         """
-        STATIC/DYNAMIC decision based on:
-          => speed magnitude vs threshold
-          => confidence ratio: speed / sqrt(P_vx + P_vy + P_vz)
-          => recent 3D position jitter as stabilizer
+        Robust STATIC/DYNAMIC with hysteresis, EMA on speed, covariance awareness, and displacement fallback.
         """
+        if self.twist_cov_glb is None:
+            # No reliable velocity information
+            return
+
         tw_lin_glb = self.twist_cov_glb.twist.linear
         vx, vy, vz = float(tw_lin_glb.x), float(tw_lin_glb.y), float(tw_lin_glb.z)
         # Compute the Magnitude of the velocity vector using the 3D Pythagorean theorem
         speed = math.sqrt(vx*vx + vy*vy + vz*vz)
+
+        # EMA smoothing (warm start on first call)
+        if self.speed_ema == 0.0:
+            self.speed_ema = speed
+        else:
+            self.speed_ema = (1.0 - ema_alpha) * self.speed_ema + ema_alpha * speed
 
         # Total Velocity Uncertainty
         tw_cov_glb = list(self.twist_cov_glb.covariance)
         Pv = float(tw_cov_glb[0] + tw_cov_glb[7] + tw_cov_glb[14])
         # Compute the Velocity Standard Deviation
         vel_std = math.sqrt(max(Pv, 1e-12))
-        conf_ratio = speed / max(vel_std, 1e-9)
+        conf_ratio = self.speed_ema / max(vel_std, 1e-9)
 
         jitter = disp = 0.0
         if len(self.pos_history) >= min_history:
@@ -143,21 +160,28 @@ class Track3D:
             jitter = float(np.std(dists))
             disp = float(np.linalg.norm(arr[-1] - arr[0]))
 
-        # Strong evidence: velocity is significant vs. its uncertainty
-        if (speed > dyn_speed_thresh) and (conf_ratio > dyn_conf_ratio):
-            self.state = "DYNAMIC"
-            return
+        # Voting rules
+        want_dynamic = ((self.speed_ema > v_enter) and (conf_ratio > dyn_conf_ratio)) or (disp > disp_thresh)
+        want_static  = ((self.speed_ema < v_exit)  and (jitter <= pos_jitter_thresh))
 
-        # Fallback: it physically moved enough across the window
-        if disp > disp_thresh:
-            self.state = "DYNAMIC"
-            return
-
-        # Otherwise, stabilize to STATIC if recent scatter is small
-        if jitter <= pos_jitter_thresh:
-            self.state = "STATIC"
-        # else keep previous to avoid flip-flops
-
+        if self.state == "STATIC":
+            if want_dynamic:
+                self.streak_dyn += 1
+                self.streak_sta  = 0
+                if self.streak_dyn >= streak_needed:
+                    self.state = "DYNAMIC"
+                    self.streak_dyn = 0
+            else:
+                self.streak_dyn = 0
+        else:  # currently DYNAMIC
+            if want_static:
+                self.streak_sta += 1
+                self.streak_dyn  = 0
+                if self.streak_sta >= streak_needed:
+                    self.state = "STATIC"
+                    self.streak_sta = 0
+            else:
+                self.streak_sta = 0
 
 ############################## TRACKER MANAGER (3D) ##############################
 

@@ -14,6 +14,7 @@ from vision_msgs.msg import Detection2DArray
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
+from nav_msgs.msg import Odometry
 from geometry_msgs.msg import PointStamped, PoseWithCovarianceStamped, TwistWithCovarianceStamped, Vector3Stamped
 from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point, do_transform_pose_with_covariance_stamped, do_transform_vector3, transform_covariance
 from clas_loc_se.gnn_tracking_state_estimation import GNNMultiTracker3D
@@ -38,6 +39,9 @@ class Obst_Class_Loc_Se(Node):
         self.sub_camera_info = self.create_subscription(
                                 CameraInfo, "/camera/camera/color/camera_info",
                                 self.camera_info_callback, 10)
+        self.sub_ego_odom = self.create_subscription(
+                                Odometry, "/ego_odom",
+                                self.ego_odom_callback, 10)
         
         # Publishers
         self.pub_roi_scan = self.create_publisher(
@@ -87,6 +91,10 @@ class Obst_Class_Loc_Se(Node):
         
         # Camera intrinsic parameters
         self.fx = self.fy = self.cx = self.cy = None
+
+        # Ego Vehicle Paratmeters
+        self.ego_twist_glb = None
+        self.ego_stamp = None
 
     def lidar_callback(self, msg:LaserScan):
 
@@ -146,7 +154,7 @@ class Obst_Class_Loc_Se(Node):
                                                                                                 raw_meas_glb.point.z))
             
             # Transform from car_frame to global_frame for state estimation
-            tr_pose_cov_glb, tr_twist_cov_glb = self.transform_pose_twist_cov_sr_tr_frame(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
+            tr_glb_transform = self.transform_pose_twist_cov_sr_tr_frame(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
                                                                   p_xx = tr['Pxx_car'], p_xy = tr['Pxy_car'], p_xz = tr['Pxz_car'],
                                                                   p_yx = tr['Pyx_car'], p_yy = tr['Pyy_car'], p_yz = tr['Pyz_car'],
                                                                   p_zx = tr['Pzx_car'], p_zy = tr['Pzy_car'], p_zz = tr['Pzz_car'],
@@ -156,6 +164,10 @@ class Obst_Class_Loc_Se(Node):
                                                                   v_zx = tr['Vzx_car'], v_zy = tr['Vzy_car'], v_zz = tr['Vzz_car'],
                                                                   stamp = self.lidar_stamp, source_frame = self.car_frame,
                                                                   target_frame = self.global_frame)
+            if not tr_glb_transform:
+                continue
+
+            tr_pose_cov_glb, tr_twist_cov_glb = tr_glb_transform
             if tr_pose_cov_glb is not None and tr_twist_cov_glb is not None:
                 self.tracker.set_track_pose_cov_in_glb(track_id=tr['track_id'], pose_cov = tr_pose_cov_glb.pose)
                 self.tracker.set_track_twist_cov_in_glb(track_id=tr['track_id'], twist_cov = tr_twist_cov_glb.twist)
@@ -197,6 +209,15 @@ class Obst_Class_Loc_Se(Node):
         self.fy = msg.k[4]
         self.cx = msg.k[2]
         self.cy = msg.k[5]
+    
+    def ego_odom_callback(self, msg: Odometry):
+        """
+        Callback to extract ego_vehicle twist information
+        """
+        self.ego_twist_glb = (float(msg.twist.twist.linear.x),
+                              float(msg.twist.twist.linear.y),
+                              float(msg.twist.twist.linear.z))
+        self.ego_stamp = msg.header.stamp
     
     ############################## Helper Functions for Lidar Callback ##############################
     
@@ -440,6 +461,20 @@ class Obst_Class_Loc_Se(Node):
             # Transform the point to the target frame
             transformed_pose_cov = do_transform_pose_with_covariance_stamped(pose_cov_stamped, transform)
             transformed_twist_cov = self.do_transform_twist_with_covariance_stamped(tw_cov_stamped, transform)
+
+            # Adding ego_velocity in global_frame
+            vx_glb = transformed_twist_cov.twist.twist.linear.x
+            vy_glb = transformed_twist_cov.twist.twist.linear.y
+            vz_glb = transformed_twist_cov.twist.twist.linear.z
+
+            if self.ego_twist_glb is not None:
+                ego_vx, ego_vy, ego_vz = self.ego_twist_glb
+                vx_glb += ego_vx; vy_glb += ego_vy; vz_glb += ego_vz
+
+            transformed_twist_cov.twist.twist.linear.x = vx_glb
+            transformed_twist_cov.twist.twist.linear.y = vy_glb
+            transformed_twist_cov.twist.twist.linear.z = vz_glb
+            
             return transformed_pose_cov, transformed_twist_cov
         except Exception as e:
             self.get_logger().warning(
