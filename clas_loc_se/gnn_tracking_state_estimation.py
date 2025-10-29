@@ -22,11 +22,11 @@ MAX_MISSES     = 2          # delete after > 2 consecutive track misses
 CONFIRM_HITS   = 2          # initial tent => confirmed at the 2nd hits
 
 # Motion state tuning
-DYN_SPEED_THRESH  = 0.12    # m/s
-DYN_CONF_RATIO    = 1.2     # speed must be > 1.2 × vel_std
-POS_JITTER_THRESH = 0.03    # meters of recent position jitter
+DYN_SPEED_THRESH  = 0.15    # m/s
+DYN_CONF_RATIO    = 1.5     # speed must be > 1.5 × vel_std
+POS_JITTER_THRESH = 0.05    # meters of recent position jitter
 MAX_POS_HIST_LEN  = 8       # max frames of position history
-DISP_THRESH       = 0.18    # meters of end-to-start displacement over window
+DISP_THRESH       = 0.25    # meters of end-to-start displacement over window
 
 
 ############################## TRACK CLASS (3D) ##############################
@@ -123,10 +123,10 @@ class Track3D:
                         pos_jitter_thresh: float = POS_JITTER_THRESH,
                         min_history: int = 3,
                         disp_thresh: float = DISP_THRESH,
-                        v_enter: float = 0.15,     # ENTER dynamic if EMA > 0.15 m/s
-                        v_exit: float = 0.08,      # EXIT  dynamic if EMA < 0.08 m/s
-                        streak_needed: int = 3,
-                        ema_alpha: float = 0.3):
+                        v_enter: float = 0.20,     # ENTER dynamic if EMA > 0.20 m/s
+                        v_exit: float = 0.10,      # EXIT  dynamic if EMA < 0.10 m/s
+                        streak_needed: int = 4,
+                        ema_alpha: float = 0.25):
         """
         Robust STATIC/DYNAMIC with hysteresis, EMA on speed, covariance awareness, and displacement fallback.
         """
