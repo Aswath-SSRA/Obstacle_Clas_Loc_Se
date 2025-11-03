@@ -1,7 +1,7 @@
 from setuptools import find_packages, setup
 from glob import glob
 
-package_name = 'clas_loc_se'
+package_name = 'tracking_map_frame'
 
 setup(
     name=package_name,
@@ -26,8 +26,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'obst_main = clas_loc_se.main:main',
-            'obst_tf_listener = clas_loc_se.tf_listen:main',
+            'obst_main = tracking_map_frame.main:main'
         ],
     },
 )

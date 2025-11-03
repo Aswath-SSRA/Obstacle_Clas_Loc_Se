@@ -1,37 +1,67 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <root>
  <tabbed_widget parent="main_window" name="Main Window">
-  <Tab tab_name="Position_Comparison" containers="1">
+  <Tab tab_name="Obstacle 1" containers="1">
    <Container>
-    <DockSplitter sizes="0.332961;0.334078;0.332961" count="3" orientation="-">
+    <DockSplitter orientation="-" sizes="0.333333;0.333333;0.333333" count="3">
      <DockArea name="...">
-      <plot flip_y="false" mode="TimeSeries" style="Lines" flip_x="false">
-       <range left="1761209431.986451" bottom="2.963116" right="1761209441.916843" top="3.042334"/>
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="2.569944" right="1762179168.886057" bottom="2.535462" left="1762179148.897097"/>
        <limitY/>
-       <curve color="#1f77b4" name="/tracks/tracks[0]/kalman_odom/pose/pose/position/x"/>
-       <curve color="#d62728" name="/tracks/tracks[0]/raw_meas/x"/>
+       <curve name="/tracks/tracks[0]/raw_meas/x" color="#1ac938"/>
+       <curve name="/tracks/tracks[0]/kalman_odom/pose/pose/position/x" color="#ff7f0e"/>
       </plot>
      </DockArea>
      <DockArea name="...">
-      <plot flip_y="false" mode="TimeSeries" style="Lines" flip_x="false">
-       <range left="1761209431.986451" bottom="4.214500" right="1761209441.916843" top="4.739901"/>
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="4.024107" right="1762179168.886057" bottom="3.991933" left="1762179148.897097"/>
        <limitY/>
-       <curve color="#1f77b4" name="/tracks/tracks[0]/kalman_odom/pose/pose/position/y"/>
-       <curve color="#d62728" name="/tracks/tracks[0]/raw_meas/y"/>
+       <curve name="/tracks/tracks[0]/raw_meas/y" color="#1ac938"/>
+       <curve name="/tracks/tracks[0]/kalman_odom/pose/pose/position/y" color="#ff7f0e"/>
       </plot>
      </DockArea>
      <DockArea name="...">
-      <plot flip_y="false" mode="TimeSeries" style="Lines" flip_x="false">
-       <range left="1761209431.986451" bottom="0.172727" right="1761209441.916843" top="0.197505"/>
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="0.025752" right="1762179168.886057" bottom="0.022922" left="1762179148.897097"/>
        <limitY/>
-       <curve color="#1f77b4" name="/tracks/tracks[0]/kalman_odom/pose/pose/position/z"/>
-       <curve color="#d62728" name="/tracks/tracks[0]/raw_meas/z"/>
+       <curve name="/tracks/tracks[0]/raw_meas/z" color="#1ac938"/>
+       <curve name="/tracks/tracks[0]/kalman_odom/pose/pose/position/z" color="#ff7f0e"/>
       </plot>
      </DockArea>
     </DockSplitter>
    </Container>
   </Tab>
-  <currentTabIndex index="0"/>
+  <Tab tab_name="Obstacle 2" containers="1">
+   <Container>
+    <DockSplitter orientation="-" sizes="0.333333;0.333333;0.333333" count="3">
+     <DockArea name="...">
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="2.678377" right="1762179168.886057" bottom="2.656486" left="1762179148.897097"/>
+       <limitY/>
+       <curve name="/tracks/tracks[1]/kalman_odom/pose/pose/position/x" color="#2376ff"/>
+       <curve name="/tracks/tracks[1]/raw_meas/x" color="#b48910"/>
+      </plot>
+     </DockArea>
+     <DockArea name="...">
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="5.046444" right="1762179168.886057" bottom="5.002031" left="1762179148.897097"/>
+       <limitY/>
+       <curve name="/tracks/tracks[1]/kalman_odom/pose/pose/position/y" color="#2376ff"/>
+       <curve name="/tracks/tracks[1]/raw_meas/y" color="#b48910"/>
+      </plot>
+     </DockArea>
+     <DockArea name="...">
+      <plot style="Lines" flip_x="false" mode="TimeSeries" flip_y="false">
+       <range top="0.038893" right="1762179168.886057" bottom="0.036990" left="1762179148.897097"/>
+       <limitY/>
+       <curve name="/tracks/tracks[1]/kalman_odom/pose/pose/position/z" color="#2376ff"/>
+       <curve name="/tracks/tracks[1]/raw_meas/z" color="#b48910"/>
+      </plot>
+     </DockArea>
+    </DockSplitter>
+   </Container>
+  </Tab>
+  <currentTabIndex index="1"/>
  </tabbed_widget>
  <use_relative_time_offset enabled="0"/>
  <!-- - - - - - - - - - - - - - - -->

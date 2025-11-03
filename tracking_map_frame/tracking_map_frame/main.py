@@ -14,17 +14,16 @@ from vision_msgs.msg import Detection2DArray
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
-from nav_msgs.msg import Odometry
-from geometry_msgs.msg import PointStamped, PoseWithCovarianceStamped, TwistWithCovarianceStamped, Vector3Stamped
-from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point, do_transform_pose_with_covariance_stamped, do_transform_vector3, transform_covariance
-from clas_loc_se.gnn_tracking_state_estimation import GNNMultiTracker3D
+from geometry_msgs.msg import PointStamped
+from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point
+from tracking_map_frame.gnn_tracking_state_estimation import GNNMultiTracker3DinMapFrame
 from obst_clas_loc_se_msgs.msg import TrackArray, Track
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
         super().__init__("obst_class_loc_se")
         self.get_logger().info("Obstacle Classification, Localization and State Estimation node Started")
-        pkg_share = get_package_share_directory('clas_loc_se')
+        pkg_share = get_package_share_directory('tracking_map_frame')
 
         # Subcriptions
         self.sub_scan = self.create_subscription(
@@ -39,9 +38,6 @@ class Obst_Class_Loc_Se(Node):
         self.sub_camera_info = self.create_subscription(
                                 CameraInfo, "/camera/camera/color/camera_info",
                                 self.camera_info_callback, 10)
-        self.sub_ego_odom = self.create_subscription(
-                                Odometry, "/ego_odom",
-                                self.ego_odom_callback, 10)
         
         # Publishers
         self.pub_roi_scan = self.create_publisher(
@@ -53,8 +49,7 @@ class Obst_Class_Loc_Se(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.car_lidar_frame = '7/laser_frame'
-        self.car_frame = '7/base_link'
-        self.global_frame = 'map'
+        self.map_frame = 'map'
         self.camera_frame = 'camera_color_optical_frame'
 
         #### LIDAR PROCESSING PARAMETERS ####
@@ -87,20 +82,17 @@ class Obst_Class_Loc_Se(Node):
             self.custom_classes = remap_data['custom_classes']
 
         #### GNN TRACKING and STATE ESTIMATION PARAMETERS ####
-        self.tracker = GNNMultiTracker3D()
+        self.tracker = GNNMultiTracker3DinMapFrame()
         
         # Camera intrinsic parameters
         self.fx = self.fy = self.cx = self.cy = None
-
-        # Ego Vehicle Paratmeters
-        self.ego_twist_car = None
 
     def lidar_callback(self, msg:LaserScan):
 
         # Computing the time difference(dt) using the header stamp
         self.lidar_stamp = msg.header.stamp
         # Listen to all transformation required for this pipeline
-        trans_lid2car, trans_car2cam, trans_car2glb = self.listen_transformations()
+        trans_lid2map, trans_map2cam = self.listen_transformations()
 
         current_time = self.lidar_stamp.sec + self.lidar_stamp.nanosec * 1e-9
         if self.last_time <= 0.0:
@@ -125,81 +117,44 @@ class Obst_Class_Loc_Se(Node):
             return
         self.get_logger().info(f"No. of clusters formed:{n_clusters}")
         
-        # Localize cluster centroids in car frame
-        if trans_lid2car is None:
+        # Localize cluster centroids in map frame
+        if trans_lid2map is None:
             return
-        centroids_in_car_frame = self.loc_cluster_centroids(points, labels, trans_lid2car)
+        centroids_in_map = self.loc_cluster_centroids(points, labels, trans_lid2map)
 
-        if centroids_in_car_frame is None:
-            self.get_logger().info("No centroids found in car frame")
+        if centroids_in_map is None:
+            self.get_logger().info("No centroids found in map frame")
             return
         
         # Combine all current measurement data of the current frame
-        current_meas = [] # measurements in car_frame
-        for cent_car in centroids_in_car_frame:
-            current_meas.append(cent_car['pt'])
+        current_meas = []
+        for cent_map in centroids_in_map:
+            current_meas.append(cent_map['pt'])
 
         # Tracking, State Estimation and Classification
         self.tracker.update_dt(dt)
-        tracks_car = self.tracker.main_track_processor(current_meas)
-        for tr in tracks_car:
+        tracks = self.tracker.main_track_processor(current_meas)
+        for tr in tracks:
             # Performs obstacle classification of the track
-            if trans_car2cam is None:
+            if trans_map2cam is None:
                 continue
-            track_class_name = self.clas_tracks(tr, trans_car2cam)
+            track_class_name = self.clas_tracks(tr, trans_map2cam)
             self.tracker.set_track_classification(tr['track_id'], track_class_name)
 
-            # Store the raw measurement in global frame
-            if trans_car2glb is None:
-                continue
-            if(tr['meas_x_car'] is not None) and (tr['meas_y_car'] is not None) and (tr['meas_z_car'] is not None):
-                raw_meas_glb = self.transform_point(tr['meas_x_car'], tr['meas_y_car'], tr['meas_z_car'],
-                                                                self.car_frame, trans_car2glb)
-                if raw_meas_glb is not None:
-                    self.tracker.set_track_last_meas_xyz_glb(track_id=tr['track_id'], meas_xyz= (raw_meas_glb.point.x,
-                                                                                                raw_meas_glb.point.y,
-                                                                                                raw_meas_glb.point.z))
+            def fmt(v):
+                return f"{v:.4f}" if isinstance(v, (float, int)) else None
             
-            # Transform from car_frame to global_frame for state estimation
-            tr_glb_transform = self.transform_pose_twist_cov(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
-                                                                  p_xx = tr['Pxx_car'], p_xy = tr['Pxy_car'], p_xz = tr['Pxz_car'],
-                                                                  p_yx = tr['Pyx_car'], p_yy = tr['Pyy_car'], p_yz = tr['Pyz_car'],
-                                                                  p_zx = tr['Pzx_car'], p_zy = tr['Pzy_car'], p_zz = tr['Pzz_car'],
-                                                                  vx = tr['kal_vx_car'], vy = tr['kal_vy_car'] , vz = tr['kal_vz_car'],
-                                                                  v_xx = tr['Vxx_car'], v_xy = tr['Vxy_car'], v_xz = tr['Vxz_car'],
-                                                                  v_yx = tr['Vyx_car'], v_yy = tr['Vyy_car'], v_yz = tr['Vyz_car'],
-                                                                  v_zx = tr['Vzx_car'], v_zy = tr['Vzy_car'], v_zz = tr['Vzz_car'],
-                                                                  source_frame = self.car_frame,
-                                                                  transform = trans_car2glb)
-            if not tr_glb_transform:
-                continue
-
-            tr_pose_cov_glb, tr_twist_cov_glb = tr_glb_transform
-            if tr_pose_cov_glb is not None and tr_twist_cov_glb is not None:
-                self.tracker.set_track_pose_cov_in_glb(track_id=tr['track_id'], pose_cov = tr_pose_cov_glb.pose)
-                self.tracker.set_track_twist_cov_in_glb(track_id=tr['track_id'], twist_cov = tr_twist_cov_glb.twist)
-                self.tracker.set_track_state_estimation(track_id=tr['track_id'])
-
-
-            def fmt(val):
-                return f"{val:.4f}" if isinstance(val, (float, int)) else None
-            
-            self.get_logger().info(
-                f"\ntrack_id={tr['track_id']:2d} "
-                f"CLASS = {tr['class_name']}  "
-                f"state={tr['state']:<7} "
-                f"({'CONF' if tr['confirmed'] else 'TENT'}) "
-                f"misses={tr['misses']} \n"
-                f"   meas_car=({fmt(tr['meas_x_car'])}, {fmt(tr['meas_y_car'])}, {fmt(tr['meas_z_car'])}) "
-                f"meas_glb=({fmt(tr['meas_x_glb'])}, {fmt(tr['meas_y_glb'])}, {fmt(tr['meas_z_glb'])}) "
-                f"vel_car=({fmt(tr['kal_vx_car'])}, {fmt(tr['kal_vy_car'])}, {fmt(tr['kal_vz_car'])})\n"
-                f"   kal_car=({fmt(tr['kal_x_car'])}, {fmt(tr['kal_y_car'])}, {fmt(tr['kal_z_car'])}) "
-                f"kal_glb=({fmt(tr['kal_x_glb'])}, {fmt(tr['kal_y_glb'])}, {fmt(tr['kal_z_glb'])}) "
-                f"vel_glb=({fmt(tr['kal_vx_glb'])}, {fmt(tr['kal_vy_glb'])}, {fmt(tr['kal_vz_glb'])})\n"
-            )
-      
-        # # Publish tracks in the current frame
-        # self._publish_tracks(tracks)
+            self.get_logger().info(f"\ntrack_id={tr['track_id']:2d} "
+                                   f"CLASS = {tr['class_name']}  "
+                                   f"state={tr['state']:<7}  "
+                                   f"({'CONF' if tr['confirmed'] else 'TENT'}) "
+                                   f"misses={tr['misses']}\n"
+                                   f"  meas=({fmt(tr['meas_x'])}, {fmt(tr['meas_y'])}, {fmt(tr['meas_z'])})\n"
+                                   f"  kal= ({tr['kal_x']:.4f}, {tr['kal_y']:.4f}, {tr['kal_z']:.4f})  "
+                                   f"vel=({tr['kal_vx']:.4f}, {tr['kal_vy']:.4f}, {tr['kal_vz']:.4f})  "
+                                   )
+        # Publish tracks in the current frame
+        self._publish_tracks(tracks)
         
 
     def detection_callback(self, msg):
@@ -216,18 +171,6 @@ class Obst_Class_Loc_Se(Node):
         self.fy = msg.k[4]
         self.cx = msg.k[2]
         self.cy = msg.k[5]
-    
-    def ego_odom_callback(self, msg: Odometry):
-        """
-        Callback to extract ego_vehicle twist information
-        We received the twist relative to the car_frame
-        """
-        # Store the twist
-        ego_vx = float(msg.twist.twist.linear.x)
-        ego_vy = float(msg.twist.twist.linear.y)
-        ego_vz = float(msg.twist.twist.linear.z)
-
-        self.ego_twist_car = (ego_vx, ego_vy, ego_vz)
     
     ############################## Helper Functions for Lidar Callback ##############################
     
@@ -310,9 +253,9 @@ class Obst_Class_Loc_Se(Node):
         """
         tr_array = TrackArray()
         tr_array.header.stamp = self.lidar_stamp
-        tr_array.header.frame_id = self.global_frame
+        tr_array.header.frame_id = self.map_frame
         tr_array.no_of_tracks = len(tracks)
-        for track in sorted(tracks.items()):
+        for track in tracks:
             tr = Track()
             tr.track_id = track['track_id']
             tr.obs_classification = str(track['class_name'])
@@ -323,7 +266,7 @@ class Obst_Class_Loc_Se(Node):
             tr.raw_meas.z = float(track['meas_z']) if track['meas_z'] is not None else float('nan')
 
             tr.kalman_odom.header.stamp = self.lidar_stamp
-            tr.kalman_odom.header.frame_id = self.global_frame
+            tr.kalman_odom.header.frame_id = self.map_frame
             tr.kalman_odom.child_frame_id = f"Track_{track['track_id']}"
 
             kal_position = tr.kalman_odom.pose.pose.position
@@ -349,7 +292,7 @@ class Obst_Class_Loc_Se(Node):
             twist_cov = tr.kalman_odom.twist.covariance
             twist_cov[:] = [0.0]*36
             twist_cov[0] = track['Vxx']; twist_cov[1] = track['Vxy']; twist_cov[2] = track['Vxz']
-            twist_cov[6] = track['Vyx']; twist_cov[7] = track['Vyy']; twist_cov[8] = track['Vyz']
+            twist_cov[6] = track['Vyx']; twist_cov[6] = track['Vyy']; twist_cov[8] = track['Vyz']
             twist_cov[12] = track['Vzx']; twist_cov[13] = track['Vzy']; twist_cov[14] = track['Vzz']
 
             tr_array.tracks.append(tr)
@@ -362,29 +305,22 @@ class Obst_Class_Loc_Se(Node):
         """
         Listens to all transformations required in lidar_callback
         """
-        trans_lid2car = trans_car2cam = trans_car2glb = None
-        # Transformation from Car_Lidar_Frame to Car_Frame
+        trans_lid2map = trans_map2cam  = None
+        # Transformation from Car_Lidar_Frame to Map_Frame
         try:
-            trans_lid2car = self.tf_buffer.lookup_transform(self.car_frame, self.car_lidar_frame, rclpy.time.Time())
+            trans_lid2map = self.tf_buffer.lookup_transform(self.map_frame, self.car_lidar_frame, rclpy.time.Time())
         except Exception as e:
             self.get_logger().warning(
-                        f'No transformation from {self.car_lidar_frame} to {self.car_frame}: {e}')
+                        f'No transformation from {self.car_lidar_frame} to {self.map_frame}: {e}')
         
-        # Transformation from Car_Frame to Camera_Frame
+        # Transformation from Map_Frame to Camera_Frame
         try:
-            trans_car2cam = self.tf_buffer.lookup_transform(self.camera_frame, self.car_frame, rclpy.time.Time())
+            trans_map2cam = self.tf_buffer.lookup_transform(self.camera_frame, self.map_frame, rclpy.time.Time())
         except Exception as e:
             self.get_logger().warning(
-                        f'No transformation from {self.car_frame} to {self.camera_frame}: {e}')
+                        f'No transformation from {self.map_frame} to {self.camera_frame}: {e}')
 
-        # Transformation from Car_Frame to Global_Frame
-        try:
-            trans_car2glb = self.tf_buffer.lookup_transform(self.global_frame, self.car_frame, rclpy.time.Time())
-        except Exception as e:
-            self.get_logger().warning(
-                        f'No transformation from {self.car_frame} to {self.global_frame}: {e}')
-
-        return trans_lid2car, trans_car2cam, trans_car2glb
+        return trans_lid2map, trans_map2cam
 
 
     def transform_point(self, x, y, z, source_frame, transform):
@@ -404,129 +340,14 @@ class Obst_Class_Loc_Se(Node):
         transformed_point = do_transform_point(point_stamped, transform)
         return transformed_point
 
-    def transform_pose_twist_cov(self, x, y, z,
-                                 p_xx, p_xy, p_xz,
-                                 p_yx, p_yy, p_yz,
-                                 p_zx, p_zy, p_zz,
-                                 vx, vy, vz,
-                                 v_xx, v_xy, v_xz,
-                                 v_yx, v_yy, v_yz,
-                                 v_zx, v_zy, v_zz,
-                                 source_frame, transform):
-        """
-        Performs Coordinate Transformation from source_frame to target_frame.
-        Returns a PoseWithCovarianceStamped and TwistWithCovarianceStamped in the target frame.
-        """
-
-        # Create PoseWithCovarianceStamped in source frame
-        pose_cov_stamped = PoseWithCovarianceStamped()
-        pose_cov_stamped.header.stamp = transform.header.stamp
-        pose_cov_stamped.header.frame_id = source_frame
-        pose_cov_stamped.pose.pose.position.x = float(x)
-        pose_cov_stamped.pose.pose.position.y = float(y)
-        pose_cov_stamped.pose.pose.position.z = float(z) if z is not None else 0.0  # Default to 0 if z is None
-        pose_cov = pose_cov_stamped.pose.covariance
-        pose_cov[:] = [0.0]*36
-        pose_cov[0] = p_xx; pose_cov[1] = p_xy; pose_cov[2] = p_xz
-        pose_cov[6] = p_yx; pose_cov[7] = p_yy; pose_cov[8] = p_yz
-        pose_cov[12] = p_zx; pose_cov[13] = p_zy; pose_cov[14] = p_zz
-
-        # Create TwistWithCovarianceStamped in source frame
-        tw_cov_stamped = TwistWithCovarianceStamped()
-        tw_cov_stamped.header.stamp = transform.header.stamp
-        tw_cov_stamped.header.frame_id = source_frame
-        tw_cov_stamped.twist.twist.linear.x = float(vx)
-        tw_cov_stamped.twist.twist.linear.y = float(vy)
-        tw_cov_stamped.twist.twist.linear.z = float(vz)
-        tw_cov = tw_cov_stamped.twist.covariance
-        tw_cov[:] = [0.0]*36
-        tw_cov[0]  = v_xx; tw_cov[1]  = v_xy; tw_cov[2]  = v_xz
-        tw_cov[6]  = v_yx; tw_cov[7]  = v_yy; tw_cov[8]  = v_yz
-        tw_cov[12] = v_zx; tw_cov[13] = v_zy; tw_cov[14] = v_zz
-
-        # Transform the point to the target frame
-        transformed_pose_cov = do_transform_pose_with_covariance_stamped(pose_cov_stamped, transform)
-        transformed_twist_cov = self.do_transform_twist_with_covariance_stamped(tw_cov_stamped, transform)
-
-        # Relative velocity of the obsatcle in global_frame
-        vx_rel_glb = transformed_twist_cov.twist.twist.linear.x
-        vy_rel_glb = transformed_twist_cov.twist.twist.linear.y
-        vz_rel_glb = transformed_twist_cov.twist.twist.linear.z
-
-        if self.ego_twist_car is not None:
-            ego_vx_car, ego_vy_car, ego_vz_car = self.ego_twist_car
-
-            # Create Vector3Stamped for ego velocity in car frame
-            ego_vel_car = Vector3Stamped()
-            ego_vel_car.header.stamp = transform.header.stamp
-            ego_vel_car.header.frame_id = source_frame  # Same as obstacle (car frame)
-            ego_vel_car.vector.x = ego_vx_car
-            ego_vel_car.vector.y = ego_vy_car
-            ego_vel_car.vector.z = ego_vz_car
-
-            # Rotate ego velocity to global frame
-            ego_vel_glb = do_transform_vector3(ego_vel_car, transform)
-
-            # Add rotated ego velocity to obstacle's rotated velocity
-            vx_abs_glb = vx_rel_glb + ego_vel_glb.vector.x
-            vy_abs_glb = vy_rel_glb + ego_vel_glb.vector.y
-            vz_abs_glb = vz_rel_glb + ego_vel_glb.vector.z
-
-            transformed_twist_cov.twist.twist.linear.x = vx_abs_glb
-            transformed_twist_cov.twist.twist.linear.y = vy_abs_glb
-            transformed_twist_cov.twist.twist.linear.z = vz_abs_glb
-            
-        return transformed_pose_cov, transformed_twist_cov
-        
-    def do_transform_twist_with_covariance_stamped(self, twist: TwistWithCovarianceStamped, transform, ang_var: float = 1e6):
-        """
-        Perform Coordinate Transformation of TwistWithCovariance(only linear) based on transform
-        Assumed Angular Variance since not estimated in Tracking
-        Returns TwistWithCovarianceStamped based on transformation frame
-        """
-
-        # Rotate linear velocity
-        lin_src = Vector3Stamped()
-        lin_src.header = twist.header
-        lin_src.vector = twist.twist.twist.linear
-        lin_trg = do_transform_vector3(lin_src, transform)
-
-        # Set angular velocity to zero(not estimated)
-        ang_trg = Vector3Stamped()
-        ang_trg.header = transform.header
-        ang_trg.vector.x = 0.0
-        ang_trg.vector.y = 0.0
-        ang_trg.vector.z = 0.0
-
-        # Build Covariance
-        tw_cov = list(twist.twist.covariance)
-        cov_src = [0.0] * 36
-
-        # Fill Linear Variance
-        cov_src[0]  = tw_cov[0];  cov_src[1]  = tw_cov[1];  cov_src[2]  = tw_cov[2]
-        cov_src[6]  = tw_cov[6];  cov_src[7]  = tw_cov[7];  cov_src[8]  = tw_cov[8]
-        cov_src[12] = tw_cov[12]; cov_src[13] = tw_cov[13]; cov_src[14] = tw_cov[14]
-        # Fill Angular Variance
-        cov_src[21] = ang_var; cov_src[28] = ang_var; cov_src[35] = ang_var
-
-        cov_trg = transform_covariance(cov_src, transform)
-
-        transformed_tw_cov_stamped = TwistWithCovarianceStamped()
-        transformed_tw_cov_stamped.header = transform.header
-        transformed_tw_cov_stamped.twist.twist.linear = lin_trg.vector
-        transformed_tw_cov_stamped.twist.twist.angular = ang_trg.vector
-        transformed_tw_cov_stamped.twist.covariance = cov_trg
-
-        return transformed_tw_cov_stamped
-    
     ############################## Localization of Cluster Centroids in Map Frame ##############################
 
     def loc_cluster_centroids(self, points, labels, transform):
         """
-        Compute cluster centroids and transform them to the car frame.
+        Compute cluster centroids and transform them to the map frame.
         """
-        # Centroids in global frame
-        centroids_car = [] # list of {"id": int, "stamp": Time, "pt": (x,y,z)}
+        # Centroids in map frame
+        centroids_map = [] # list of {"id": int, "pt": (x,y,z)}
 
         for cluster_label in sorted(set(labels)):
             if cluster_label == -1:
@@ -536,47 +357,51 @@ class Obst_Class_Loc_Se(Node):
             if len(cluster_points) == 0:
                 continue
 
-            # Compute centroid of the cluster in lidar_frame
+            # Compute centroid of the cluster in laser_frame
             cent_x_lidar, cent_y_lidar = cluster_points.mean(axis=0)
             self.get_logger().info(f"Cluster {cluster_label} centroid in lidar_frame: ({cent_x_lidar}, {cent_y_lidar})")
 
-            # Transform to global frame
-            cent_car = self.transform_point(cent_x_lidar, cent_y_lidar, None, self.car_lidar_frame, transform)
+            # Transform to map frame
+            cent_map = self.transform_point(cent_x_lidar, cent_y_lidar, None, self.car_lidar_frame, transform)
 
-            if cent_car is None:
+            if cent_map is None:
                 continue
 
-            # Centroid of the cluster in car frame
-            cent_x_car = float(cent_car.point.x)
-            cent_y_car = float(cent_car.point.y)
-            cent_z_car = float(cent_car.point.z)
-            # self.get_logger().info(f"Cluster {cluster_label} centroid in car_frame: ({cent_x_car}, {cent_y_car}, {cent_z_car})")
+            # Centroid of the cluster in map frame
+            cent_x_map = float(cent_map.point.x)
+            cent_y_map = float(cent_map.point.y)
+            cent_z_map = float(cent_map.point.z)
 
-            centroids_car.append({
+            # Edge cause: ignore unwanted measurements according to map frame
+            if cent_x_map < 0 or cent_x_map < 0 or cent_x_map < 0:
+                self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map}, {cent_z_map}) ignored")
+                continue
+            # self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map}, {cent_z_map})")
+
+            centroids_map.append({
                 "id": cluster_label,
-                "pt": (cent_x_car, cent_y_car, cent_z_car)
+                "pt": (cent_x_map, cent_y_map, cent_z_map)
             })
-        # self.get_logger().info(f"No. of centroids in car before return in loc_cluster_centroids = {len(centroids_car)}")
-        return centroids_car or None
+        # self.get_logger().info(f"No. of centroids in map before return in loc_cluster_centroids = {len(centroids_map)}")
+        return centroids_map or None
 
     ############################## Classification of Tracks in Camera Intrinsic Frame ##############################
 
-    def clas_tracks(self, track_in_car, transform):
+    def clas_tracks(self, track_in_map, transform):
         """
         Classify each tracks based on the latest detections.
         """
         if self.current_detections is None:
             self.get_logger().info("No current detections available for classification")
-            return "UNKNOWN"
+            return None
         
-        tr_x_car, tr_y_car, tr_z_car = track_in_car['kal_x_car'], track_in_car['kal_y_car'], track_in_car['kal_z_car']
+        tr_x_map, tr_y_map, tr_z_map = track_in_map['kal_x'], track_in_map['kal_y'], track_in_map['kal_z']
 
         # Transform track to camera intrinsic frame
-        track_cam = self.transform_point(tr_x_car, tr_y_car, tr_z_car,
-                                                        self.car_frame, transform)
+        track_cam = self.transform_point(tr_x_map, tr_y_map, tr_z_map,
+                                                        self.map_frame, transform)
         if track_cam is None:
             self.get_logger().info("No track_cam in clas_tracks()")
-            return "UNKNOWN"
         
         # Classify based on the latest detections
         return self.classify_track(track_cam)
