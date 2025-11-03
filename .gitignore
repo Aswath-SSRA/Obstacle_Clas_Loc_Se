@@ -1,0 +1,15 @@
+# IDE junk
+.vscode/
+**/*.vc.db
+
+# Logs and generated artifacts
+log/
+logs/
+**/*.log
+**/latest
+**/latest_list
+
+# ROS 2 build outputs
+build/
+install/
+colcon/
