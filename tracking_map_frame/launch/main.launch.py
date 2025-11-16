@@ -18,6 +18,13 @@ def generate_launch_description():
         output='screen',
     )
 
+    img_overlay_node = Node(
+        package='tracking_map_frame',
+        executable='image_overlay',   # must match setup.py console_scripts
+        name='image_overlay',
+        output='screen',
+    )
+
     tf_static_link = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
@@ -36,6 +43,7 @@ def generate_launch_description():
     )
 
     ld.add_action(obst_main_node)
+    ld.add_action(img_overlay_node)
     ld.add_action(tf_static_link)
     ld.add_action(rviz2_file)
     return ld

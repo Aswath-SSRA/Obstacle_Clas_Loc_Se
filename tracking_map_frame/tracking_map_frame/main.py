@@ -10,14 +10,15 @@ from rclpy.node import Node
 from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan , CameraInfo
-from vision_msgs.msg import Detection2DArray
+from vision_msgs.msg import Detection2DArray, BoundingBox2D
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped
 from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point
 from tracking_map_frame.gnn_tracking_state_estimation import GNNMultiTracker3DinMapFrame
-from obst_clas_loc_se_msgs.msg import TrackArray, Track
+from mot_msgs.msg import TrackArray, Track
+from typing import Optional, Tuple
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
@@ -138,8 +139,9 @@ class Obst_Class_Loc_Se(Node):
             # Performs obstacle classification of the track
             if trans_map2cam is None:
                 continue
-            track_class_name = self.clas_tracks(tr, trans_map2cam)
-            self.tracker.set_track_classification(tr['track_id'], track_class_name)
+            track_class_name, track_bbox = self.clas_tracks(tr, trans_map2cam)
+            tr['class_name'] = track_class_name
+            tr['bbox'] = track_bbox
 
             def fmt(v):
                 return f"{v:.4f}" if isinstance(v, (float, int)) else None
@@ -259,6 +261,13 @@ class Obst_Class_Loc_Se(Node):
             tr = Track()
             tr.track_id = track['track_id']
             tr.obs_classification = str(track['class_name'])
+            bbox = track.get('bbox', None)
+            if bbox is not None:
+                tr.obs_bbox = bbox
+            else:
+                # explicitly clear any bbox
+                tr.obs_bbox.size_x = 0.0
+                tr.obs_bbox.size_y = 0.0
             tr.obs_state = str(track['state'])
 
             tr.raw_meas.x = float(track['meas_x']) if track['meas_x'] is not None else float('nan')
@@ -292,7 +301,7 @@ class Obst_Class_Loc_Se(Node):
             twist_cov = tr.kalman_odom.twist.covariance
             twist_cov[:] = [0.0]*36
             twist_cov[0] = track['Vxx']; twist_cov[1] = track['Vxy']; twist_cov[2] = track['Vxz']
-            twist_cov[6] = track['Vyx']; twist_cov[6] = track['Vyy']; twist_cov[8] = track['Vyz']
+            twist_cov[6] = track['Vyx']; twist_cov[7] = track['Vyy']; twist_cov[8] = track['Vyz']
             twist_cov[12] = track['Vzx']; twist_cov[13] = track['Vzy']; twist_cov[14] = track['Vzz']
 
             tr_array.tracks.append(tr)
@@ -373,8 +382,8 @@ class Obst_Class_Loc_Se(Node):
             cent_z_map = float(cent_map.point.z)
 
             # Edge cause: ignore unwanted measurements according to map frame
-            if cent_x_map < 0 or cent_x_map < 0 or cent_x_map < 0:
-                self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map}, {cent_z_map}) ignored")
+            if cent_x_map < 0 or cent_y_map < 0:
+                self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map}) ignored")
                 continue
             # self.get_logger().info(f"Cluster {cluster_label} centroid in map_frame: ({cent_x_map}, {cent_y_map}, {cent_z_map})")
 
@@ -387,13 +396,13 @@ class Obst_Class_Loc_Se(Node):
 
     ############################## Classification of Tracks in Camera Intrinsic Frame ##############################
 
-    def clas_tracks(self, track_in_map, transform):
+    def clas_tracks(self, track_in_map, transform)-> Tuple[str, Optional[BoundingBox2D]]:
         """
         Classify each tracks based on the latest detections.
         """
         if self.current_detections is None:
             self.get_logger().info("No current detections available for classification")
-            return None
+            return "UNKNOWN", None
         
         tr_x_map, tr_y_map, tr_z_map = track_in_map['kal_x'], track_in_map['kal_y'], track_in_map['kal_z']
 
@@ -402,23 +411,24 @@ class Obst_Class_Loc_Se(Node):
                                                         self.map_frame, transform)
         if track_cam is None:
             self.get_logger().info("No track_cam in clas_tracks()")
+            return "UNKNOWN", None
         
         # Classify based on the latest detections
         return self.classify_track(track_cam)
     
-    def classify_track(self, tr_cam):
+    def classify_track(self, tr_cam)-> Tuple[str, Optional[BoundingBox2D]]:
         """
         Given a track already transformed into the camera optical frame,
         project to pixel and match with the latest 2D detections.
         Returns a final label string (after remap) or None.
         """
         if self.current_detections is None or len(self.current_detections) == 0:
-            return "UNKNOWN"
+            return "UNKNOWN", None
 
         # Project to pixel_coordinates
         pixel_coords = self.project_to_pixel(tr_cam)
         if pixel_coords is None:
-            return None
+            return "UNKNOWN", None
 
         u, v = pixel_coords
 
@@ -442,9 +452,9 @@ class Obst_Class_Loc_Se(Node):
             label_index = int(raw_id.encode('latin1')[0])
             remapped_id = self.remap.get(label_index, 0)
             class_name = self.custom_classes[remapped_id]
-            return class_name
+            return class_name, detection.bbox
         
-        return "UNKNOWN"  # If no match found, return UNKNOWN
+        return "UNKNOWN", None  # If no match found, return UNKNOWN with no bbox
 
     
     def project_to_pixel(self, tr_cam):

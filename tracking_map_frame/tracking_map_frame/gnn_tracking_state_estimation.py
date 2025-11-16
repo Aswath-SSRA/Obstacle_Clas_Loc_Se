@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 from filterpy.kalman import KalmanFilter
 from scipy.optimize import linear_sum_assignment
+from vision_msgs.msg import BoundingBox2D
 
 ############################## TUNABLE GNN / GATING PARAMETERS ##############################
 
@@ -39,6 +40,7 @@ class Track3D:
     confirmed: bool = False
     last_meas_xyz: Optional[np.ndarray] = None
     classification: str = "UNKNOWN" # default class name until classification process in main.py
+    bbox: Optional[BoundingBox2D] = None # bbox
     # Motion state helpers
     state: str = "STATIC"      # "STATIC" or "DYNAMIC"
     pos_history: deque = None  # stores recent (x, y, z) for jitter
@@ -282,14 +284,6 @@ class GNNMultiTracker3DinMapFrame:
                                          Vzx=float(P_vel[2,0]), Vzy=float(P_vel[2,1]), Vzz=float(P_vel[2,2]),
                                         ))
         return tracks_per_frame
-    
-    def set_track_classification(self, track_id: int, class_name: str) -> None:
-        """
-        CLassification of the track based on Detectnet information in main.py
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.classification = class_name
     
     def _make_F(self, dt: float) -> np.ndarray:
         F = np.eye(6, dtype=float)

@@ -26,7 +26,8 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'obst_main = tracking_map_frame.main:main'
+            'obst_main = tracking_map_frame.main:main',
+            'image_overlay = tracking_map_frame.image_overlay:main'
         ],
     },
 )
