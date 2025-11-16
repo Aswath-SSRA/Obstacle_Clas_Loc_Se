@@ -13,9 +13,11 @@ setup(
         ('share/' + package_name, ['package.xml']),
         # Launch Files for main.launch.py
         ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
+        # Resource Files
         ('share/' + package_name + '/resource', ['resource/rviz_view.rviz']),
         ('share/' + package_name , ['resource/labels.txt']),
         ('share/' + package_name , ['resource/class_remapping.yaml']),
+        ('share/' + package_name , ['resource/Modelcity_2025.png']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -27,7 +29,8 @@ setup(
     entry_points={
         'console_scripts': [
             'obst_main = tracking_map_frame.main:main',
-            'image_overlay = tracking_map_frame.image_overlay:main'
+            'image_overlay = tracking_map_frame.image_overlay:main',
+            'modelcity_map_viewer = tracking_map_frame.modelcity_map_viewer:main'
         ],
     },
 )

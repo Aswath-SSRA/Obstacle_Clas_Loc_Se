@@ -56,9 +56,9 @@ class Obst_Class_Loc_Se(Node):
         #### LIDAR PROCESSING PARAMETERS ####
         # ROI and range filtering
         self.roi_range_min = 0.3
-        self.roi_range_max = 3.0
+        self.roi_range_max = 2.5
         """Based on Extrinsic Calibration of yaw offset(in degs) of -60 in
-        car_description -> publish_model.launch.py file for CAR ID = 7"""
+        car_description => publish_model.launch.py file for CAR ID = 7"""
         self.roi_angle_min = math.radians(40)
         self.roi_angle_max = math.radians(80)
 
@@ -72,6 +72,7 @@ class Obst_Class_Loc_Se(Node):
 
         #### CLUSTER CLASSIFICATION PARAMETERS ####
         self.current_detections = None
+        self.current_detections_stamp = None
         label_file_path = os.path.join(pkg_share, 'labels.txt')
         with open(label_file_path, 'r') as f:
             self.labels = [line.strip() for line in f.readlines()]
@@ -164,6 +165,7 @@ class Obst_Class_Loc_Se(Node):
         Callback to receive the latest Detectnet information
         """
         self.current_detections = msg.detections
+        self.current_detections_stamp = msg.header.stamp
     
     def camera_info_callback(self, msg):
         """
@@ -270,35 +272,35 @@ class Obst_Class_Loc_Se(Node):
                 tr.obs_bbox.size_y = 0.0
             tr.obs_state = str(track['state'])
 
-            tr.raw_meas.x = float(track['meas_x']) if track['meas_x'] is not None else float('nan')
-            tr.raw_meas.y = float(track['meas_y']) if track['meas_y'] is not None else float('nan')
-            tr.raw_meas.z = float(track['meas_z']) if track['meas_z'] is not None else float('nan')
+            tr.raw_meas_map.x = float(track['meas_x']) if track['meas_x'] is not None else float('nan')
+            tr.raw_meas_map.y = float(track['meas_y']) if track['meas_y'] is not None else float('nan')
+            tr.raw_meas_map.z = float(track['meas_z']) if track['meas_z'] is not None else float('nan')
 
-            tr.kalman_odom.header.stamp = self.lidar_stamp
-            tr.kalman_odom.header.frame_id = self.map_frame
-            tr.kalman_odom.child_frame_id = f"Track_{track['track_id']}"
+            tr.kalman_odom_map.header.stamp = self.lidar_stamp
+            tr.kalman_odom_map.header.frame_id = self.map_frame
+            tr.kalman_odom_map.child_frame_id = f"Track_{track['track_id']}"
 
-            kal_position = tr.kalman_odom.pose.pose.position
+            kal_position = tr.kalman_odom_map.pose.pose.position
             kal_position.x = track['kal_x']
             kal_position.y = track['kal_y']
             kal_position.z = track['kal_z']
 
-            kal_orient = tr.kalman_odom.pose.pose.orientation
+            kal_orient = tr.kalman_odom_map.pose.pose.orientation
             kal_orient.x = kal_orient.y = kal_orient.z = 0.0
             kal_orient.w = 1.0
 
-            kal_tw_linear = tr.kalman_odom.twist.twist.linear
+            kal_tw_linear = tr.kalman_odom_map.twist.twist.linear
             kal_tw_linear.x = track['kal_vx']
             kal_tw_linear.y = track['kal_vy']
             kal_tw_linear.z = track['kal_vz']
 
-            pose_cov = tr.kalman_odom.pose.covariance
+            pose_cov = tr.kalman_odom_map.pose.covariance
             pose_cov[:] = [0.0]*36
             pose_cov[0] = track['Pxx']; pose_cov[1] = track['Pxy']; pose_cov[2] = track['Pxz']
             pose_cov[6] = track['Pyx']; pose_cov[7] = track['Pyy']; pose_cov[8] = track['Pyz']
             pose_cov[12] = track['Pzx']; pose_cov[13] = track['Pzy']; pose_cov[14] = track['Pzz']
 
-            twist_cov = tr.kalman_odom.twist.covariance
+            twist_cov = tr.kalman_odom_map.twist.covariance
             twist_cov[:] = [0.0]*36
             twist_cov[0] = track['Vxx']; twist_cov[1] = track['Vxy']; twist_cov[2] = track['Vxz']
             twist_cov[6] = track['Vyx']; twist_cov[7] = track['Vyy']; twist_cov[8] = track['Vyz']
@@ -403,6 +405,14 @@ class Obst_Class_Loc_Se(Node):
         if self.current_detections is None:
             self.get_logger().info("No current detections available for classification")
             return "UNKNOWN", None
+        
+        if self.current_detections_stamp is not None:
+            # Crude age check, 0.3 s tolerance
+            dt = (self.lidar_stamp.sec - self.current_detections_stamp.sec) + \
+                (self.lidar_stamp.nanosec - self.current_detections_stamp.nanosec) * 1e-9
+            if abs(dt) > 0.3:
+                self.get_logger().info(f"Detections too old (dt={dt:.3f}s), skipping classification")
+                return "UNKNOWN", None
         
         tr_x_map, tr_y_map, tr_z_map = track_in_map['kal_x'], track_in_map['kal_y'], track_in_map['kal_z']
 
