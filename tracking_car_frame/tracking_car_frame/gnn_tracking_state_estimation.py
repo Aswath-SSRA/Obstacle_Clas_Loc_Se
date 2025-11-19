@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 from filterpy.kalman import KalmanFilter
 from scipy.optimize import linear_sum_assignment
-from geometry_msgs.msg import PoseWithCovariance, TwistWithCovariance
+from vision_msgs.msg import BoundingBox2D
 
 ############################## TUNABLE GNN / GATING PARAMETERS ##############################
 
@@ -22,11 +22,11 @@ MAX_MISSES     = 2          # delete after > 2 consecutive track misses
 CONFIRM_HITS   = 2          # initial tent => confirmed at the 2nd hits
 
 # Motion state tuning
-DYN_SPEED_THRESH  = 0.25    # m/s
-DYN_CONF_RATIO    = 1.8     # speed must be > 1.5 × vel_std
-POS_JITTER_THRESH = 0.04    # meters of recent position jitter
+DYN_SPEED_THRESH  = 0.02    # m/s
+DYN_CONF_RATIO    = 1.5     # speed must be > 1.5 × vel_std
+POS_JITTER_THRESH = 0.03    # meters of recent position jitter
 MAX_POS_HIST_LEN  = 6       # max frames of position history
-DISP_THRESH       = 0.20    # meters of end-to-start displacement over window
+DISP_THRESH       = 0.10    # meters of end-to-start displacement over window
 
 
 ############################## TRACK CLASS (3D) ##############################
@@ -41,9 +41,8 @@ class Track3D:
     last_meas_xyz: Optional[np.ndarray] = None
     last_meas_xyz_map: Optional[np.ndarray] = None
     classification: str = "UNKNOWN" # default class name until classification process in main.py
+    bbox: Optional[BoundingBox2D] = None # bbox
     # Motion state helpers in map frame
-    pose_cov_map: Optional[PoseWithCovariance] = None
-    twist_cov_map: Optional[TwistWithCovariance] = None
     state: str = "STATIC"      # "STATIC" or "DYNAMIC"
     pos_history: deque = None  # stores recent (x, y, z) for jitter
 
@@ -74,16 +73,6 @@ class Track3D:
         Track Position in car_frame
         """
         return float(self.kf.x[0]), float(self.kf.x[1]), float(self.kf.x[2])
-    
-    @property
-    def position_map(self) -> Tuple[float, float, float]:
-        """
-        Track Position in map_frame
-        """
-        if self.pose_cov_map is not None:
-            return float(self.pose_cov_map.pose.position.x), float(self.pose_cov_map.pose.position.y), float(self.pose_cov_map.pose.position.z)
-        else:
-            return None
 
     @property
     def velocity_car(self) -> Tuple[float, float, float]:
@@ -91,76 +80,66 @@ class Track3D:
         Track Velocity in car_frame
         """
         return float(self.kf.x[3]), float(self.kf.x[4]), float(self.kf.x[5])
-    
-    @property
-    def velocity_map(self) -> Tuple[float, float, float]:
-        """
-        Track Velocity in map_frame
-        """
-        if self.twist_cov_map is not None:
-            return float(self.twist_cov_map.twist.linear.x), float(self.twist_cov_map.twist.linear.y), float(self.twist_cov_map.twist.linear.z)
-        else:
-            return None
 
-    # State Estimation of the track in map Frame
-    def push_history(self):
-        """
-        Track History Maintanence in map Frame
-        """
-        self.pos_history.append((self.pose_cov_map.pose.position.x,
-                                 self.pose_cov_map.pose.position.y,
-                                 self.pose_cov_map.pose.position.z))
+    # # State Estimation of the track in map Frame
+    # def push_history(self):
+    #     """
+    #     Track History Maintanence in map Frame
+    #     """
+    #     self.pos_history.append((self.pose_cov_map.pose.position.x,
+    #                              self.pose_cov_map.pose.position.y,
+    #                              self.pose_cov_map.pose.position.z))
 
-    def classify_motion(self,
-                        dyn_speed_thresh: float = DYN_SPEED_THRESH,
-                        dyn_conf_ratio: float = DYN_CONF_RATIO,
-                        pos_jitter_thresh: float = POS_JITTER_THRESH,
-                        min_history: int = 5,
-                        disp_thresh: float = DISP_THRESH):
-        """
-        STATIC/DYNAMIC decision based on:
-          => speed magnitude vs threshold
-          => confidence ratio: speed / sqrt(P_vx + P_vy + P_vz)
-          => recent 3D position jitter as stabilizer
-        """
-        if self.twist_cov_map is None:
-            # No reliable velocity information
-            return
+    # def classify_motion(self,
+    #                     dyn_speed_thresh: float = DYN_SPEED_THRESH,
+    #                     dyn_conf_ratio: float = DYN_CONF_RATIO,
+    #                     pos_jitter_thresh: float = POS_JITTER_THRESH,
+    #                     min_history: int = 5,
+    #                     disp_thresh: float = DISP_THRESH):
+    #     """
+    #     STATIC/DYNAMIC decision based on:
+    #       => speed magnitude vs threshold
+    #       => confidence ratio: speed / sqrt(P_vx + P_vy + P_vz)
+    #       => recent 3D position jitter as stabilizer
+    #     """
+    #     if self.twist_cov_map is None:
+    #         # No reliable velocity information
+    #         return
 
-        tw_lin_map = self.twist_cov_map.twist.linear
-        vx, vy, vz = float(tw_lin_map.x), float(tw_lin_map.y), float(tw_lin_map.z)
-        # Compute the Magnitude of the velocity vector using the 3D Pythagorean theorem
-        speed = math.sqrt(vx*vx + vy*vy + vz*vz)
+    #     tw_lin_map = self.twist_cov_map.twist.linear
+    #     vx, vy, vz = float(tw_lin_map.x), float(tw_lin_map.y), float(tw_lin_map.z)
+    #     # Compute the Magnitude of the velocity vector using the 3D Pythagorean theorem
+    #     speed = math.sqrt(vx*vx + vy*vy + vz*vz)
 
-        # Total Velocity Uncertainty
-        tw_cov_map = list(self.twist_cov_map.covariance)
-        Pv = float(tw_cov_map[0] + tw_cov_map[7] + tw_cov_map[14])
-        # Compute the Velocity Standard Deviation
-        vel_std = math.sqrt(max(Pv, 1e-12))
-        conf_ratio = speed / max(vel_std, 1e-9)
+    #     # Total Velocity Uncertainty
+    #     tw_cov_map = list(self.twist_cov_map.covariance)
+    #     Pv = float(tw_cov_map[0] + tw_cov_map[7] + tw_cov_map[14])
+    #     # Compute the Velocity Standard Deviation
+    #     vel_std = math.sqrt(max(Pv, 1e-12))
+    #     conf_ratio = speed / max(vel_std, 1e-9)
 
-        jitter = disp = 0.0
-        if len(self.pos_history) >= min_history:
-            arr = np.array(self.pos_history, dtype=float)  # (N,3)
-            center = np.mean(arr, axis=0)
-            dists = np.linalg.norm(arr - center, axis=1)    # Euclidean jitter
-            jitter = float(np.std(dists))
-            disp = float(np.linalg.norm(arr[-1] - arr[0]))
+    #     jitter = disp = 0.0
+    #     if len(self.pos_history) >= min_history:
+    #         arr = np.array(self.pos_history, dtype=float)  # (N,3)
+    #         center = np.mean(arr, axis=0)
+    #         dists = np.linalg.norm(arr - center, axis=1)    # Euclidean jitter
+    #         jitter = float(np.std(dists))
+    #         disp = float(np.linalg.norm(arr[-1] - arr[0]))
 
-        # Strong evidence: velocity is significant vs. its uncertainty
-        if (speed > dyn_speed_thresh) and (conf_ratio > dyn_conf_ratio):
-            self.state = "DYNAMIC"
-            return
+    #     # Strong evidence: velocity is significant vs. its uncertainty
+    #     if (speed > dyn_speed_thresh) and (conf_ratio > dyn_conf_ratio):
+    #         self.state = "DYNAMIC"
+    #         return
 
-        # Fallback: it physically moved enough across the window
-        if disp > disp_thresh:
-            self.state = "DYNAMIC"
-            return
+    #     # Fallback: it physically moved enough across the window
+    #     if disp > disp_thresh:
+    #         self.state = "DYNAMIC"
+    #         return
 
-        # Otherwise, stabilize to STATIC if recent scatter is small
-        if jitter <= pos_jitter_thresh:
-            self.state = "STATIC"
-        # else keep previous to avoid flip-flops
+    #     # Otherwise, stabilize to STATIC if recent scatter is small
+    #     if jitter <= pos_jitter_thresh:
+    #         self.state = "STATIC"
+    #     # else keep previous to avoid flip-flops
 
 ############################## TRACKER MANAGER (3D) ##############################
 
@@ -193,6 +172,79 @@ class GNNMultiTracker3DinCarFrame:
         # model params to rebuild F/Q on dt change
         self.accel_var = accel_var
         self.meas_std = meas_std
+    
+    def push_map_position(self, track_id: int, x_map: float, y_map: float, z_map: float) -> None:
+        """
+        Store the latest Kalman position of this track in map frame.
+        Used for STATIC/DYNAMIC classification based on displacement/jitter.
+        """
+        tr = self.tracks.get(track_id)
+        if tr is None:
+            return
+        tr.pos_history.append((float(x_map), float(y_map), float(z_map)))    
+
+    def set_track_state_from_abs_velocity(self,
+                                          track_id: int,
+                                          abs_vx: float,
+                                          abs_vy: float,
+                                          abs_vz: float,
+                                          speed_thresh: float = DYN_SPEED_THRESH,
+                                          disp_thresh: float = DISP_THRESH,
+                                          min_history: int = 3) -> None:
+        """
+        Update STATIC/DYNAMIC state using:
+          - absolute obstacle speed in car frame (abs_vx, abs_vy, abs_vz)
+          - displacement in map frame over recent history.
+
+        An object is marked DYNAMIC only if:
+          - speed > speed_thresh  AND
+          - displacement in map frame > disp_thresh
+        Otherwise we treat it as STATIC (or keep previous state early on).
+        """
+        tr = self.tracks.get(track_id)
+        if tr is None:
+            return
+
+        # 1) speed from absolute velocity in car frame
+        speed = math.sqrt(abs_vx * abs_vx + abs_vy * abs_vy + abs_vz * abs_vz)
+
+        # 2) displacement in map frame from position history
+        disp = 0.0
+        if len(tr.pos_history) >= 2:
+            a = np.array(tr.pos_history[0], dtype=float)
+            b = np.array(tr.pos_history[-1], dtype=float)
+            disp = float(np.linalg.norm(b - a))
+
+        # If not enough history yet, be conservative (default STATIC)
+        if len(tr.pos_history) < min_history:
+            # only flip to DYNAMIC if speed is clearly large AND disp already big
+            if (speed > speed_thresh) and (disp > disp_thresh):
+                tr.state = "DYNAMIC"
+            else:
+                # keep whatever it was; initial default is STATIC
+                pass
+            return
+
+        # Full decision once we have enough history
+        if (speed > speed_thresh) and (disp > disp_thresh):
+            tr.state = "DYNAMIC"
+        else:
+            tr.state = "STATIC"
+    
+    def set_track_defaults(self, tr : dict):
+        """ 
+        Sets defaults for params that are not estimated in main_track_processor()
+        """
+        if tr is None:
+            return
+        
+        tr.setdefault('bbox', None)
+        tr.setdefault('meas_x_map', None); tr.setdefault('meas_y_map', None); tr.setdefault('meas_z_map', None)
+        tr.setdefault('kal_x_map', None); tr.setdefault('kal_y_map', None); tr.setdefault('kal_z_map', None)
+        tr.setdefault('Pxx_map', None); tr.setdefault('Pxy_map', None); tr.setdefault('Pxz_map', None)
+        tr.setdefault('Pyx_map', None); tr.setdefault('Pyy_map', None); tr.setdefault('Pyz_map', None)
+        tr.setdefault('Pzx_map', None); tr.setdefault('Pzy_map', None); tr.setdefault('Pzz_map', None)
+
 
     def main_track_processor(self, meas_xyz: List[Tuple[float, float, float]]):
         """
@@ -284,66 +336,28 @@ class GNNMultiTracker3DinCarFrame:
             x_car, y_car, z_car = tr.position_car
             vx_car, vy_car, vz_car = tr.velocity_car
 
-            # Filtered position in map_frame
-            if tr.position_map is not None:
-                x_map, y_map, z_map = tr.position_map
-            else:
-                x_map = y_map = z_map = None
-            
-            # Filtered velocity in map_frame
-            if tr.velocity_map is not None:
-                vx_map, vy_map, vz_map = tr.velocity_map
-            else:
-                vx_map = vy_map = vz_map = None
-
             # Measured position used for this track in car_frame
             if tr.last_meas_xyz is not None:
                 raw_x_car, raw_y_car, raw_z_car = map(float, tr.last_meas_xyz)
             else:
                 raw_x_car = raw_y_car = raw_z_car = None
-
-            # Measured position used for this track in map_frame
-            if tr.last_meas_xyz_map is not None:
-                raw_x_map, raw_y_map, raw_z_map = map(float, tr.last_meas_xyz_map)
-            else:
-                raw_x_map = raw_y_map = raw_z_map = None
-
-            if tr.classification is not None:
-                tr_cls_name = tr.classification
-            else:
-                tr_cls_name = "UNKNOWN"
             
             # Position covariance block in car_frame
             P_pos_car = tr.kf.P[:3, :3].copy()
             # Velocity covariance block in car_frame
             P_vel_car = tr.kf.P[3:6, 3:6].copy()
 
-            # Position covariance block in map_frame
-            if tr.pose_cov_map is not None:
-                P_pos_map = tr.pose_cov_map.covariance
-            else:
-                P_pos_map = [0.0] * 36
-            # Velocity covariance block in map_frame
-            if tr.twist_cov_map is not None:
-                P_vel_map = np.asarray(tr.twist_cov_map.covariance, dtype=float).reshape(6, 6)
-            else:
-                P_vel_map = np.zeros((6, 6), dtype=float)
-
             tracks_per_frame.append(dict(track_id=tid,
                                          confirmed=tr.confirmed,
                                          misses=tr.misses,
                                          # Raw position measurement in car_frame
                                          meas_x_car=raw_x_car, meas_y_car=raw_y_car, meas_z_car=raw_z_car,
-                                         # Raw position measurement in map_frame
-                                         meas_x_map=raw_x_map, meas_y_map=raw_y_map, meas_z_map=raw_z_map,
                                          # Filtered pose in car_frame(Kalman)
                                          kal_x_car=x_car, kal_y_car=y_car, kal_z_car=z_car, kal_vx_car=vx_car, kal_vy_car=vy_car, kal_vz_car=vz_car,
-                                         # Filtered position in map_frame(Kalman)
-                                         kal_x_map=x_map, kal_y_map=y_map, kal_z_map=z_map, kal_vx_map=vx_map, kal_vy_map=vy_map, kal_vz_map=vz_map,
                                          # Estimated State
                                          state=tr.state,
                                          # Track Classification
-                                         class_name = tr_cls_name,
+                                         class_name = tr.classification,
                                          # Position covariance in car_frame
                                          Pxx_car=float(P_pos_car[0,0]), Pxy_car=float(P_pos_car[0,1]), Pxz_car=float(P_pos_car[0,2]),
                                          Pyx_car=float(P_pos_car[1,0]), Pyy_car=float(P_pos_car[1,1]), Pyz_car=float(P_pos_car[1,2]),
@@ -352,60 +366,47 @@ class GNNMultiTracker3DinCarFrame:
                                          Vxx_car=float(P_vel_car[0,0]), Vxy_car=float(P_vel_car[0,1]), Vxz_car=float(P_vel_car[0,2]),
                                          Vyx_car=float(P_vel_car[1,0]), Vyy_car=float(P_vel_car[1,1]), Vyz_car=float(P_vel_car[1,2]),
                                          Vzx_car=float(P_vel_car[2,0]), Vzy_car=float(P_vel_car[2,1]), Vzz_car=float(P_vel_car[2,2]),
-                                         # Position covariance in map_frame
-                                         Pxx_map=float(P_pos_map[0]), Pxy_map=float(P_pos_map[1]), Pxz_map=float(P_pos_map[2]),
-                                         Pyx_map=float(P_pos_map[6]), Pyy_map=float(P_pos_map[7]), Pyz_map=float(P_pos_map[8]),
-                                         Pzx_map=float(P_pos_map[12]), Pzy_map=float(P_pos_map[13]), Pzz_map=float(P_pos_map[14]),
-                                         # Velocity covariance in map frame
-                                         Vxx_map=float(P_vel_map[0,0]), Vxy_map=float(P_vel_map[0,1]), Vxz_map=float(P_vel_map[0,2]),
-                                         Vyx_map=float(P_vel_map[1,0]), Vyy_map=float(P_vel_map[1,1]), Vyz_map=float(P_vel_map[1,2]),
-                                         Vzx_map=float(P_vel_map[2,0]), Vzy_map=float(P_vel_map[2,1]), Vzz_map=float(P_vel_map[2,2]),
+
+                                        #  # Filtered position in map_frame(Kalman)
+                                        #  kal_x_map=x_map, kal_y_map=y_map, kal_z_map=z_map, kal_vx_map=vx_map, kal_vy_map=vy_map, kal_vz_map=vz_map,
+                                        #  # Position covariance in map_frame
+                                        #  Pxx_map=float(P_pos_map[0]), Pxy_map=float(P_pos_map[1]), Pxz_map=float(P_pos_map[2]),
+                                        #  Pyx_map=float(P_pos_map[6]), Pyy_map=float(P_pos_map[7]), Pyz_map=float(P_pos_map[8]),
+                                        #  Pzx_map=float(P_pos_map[12]), Pzy_map=float(P_pos_map[13]), Pzz_map=float(P_pos_map[14]),
+                                        #  # Velocity covariance in map_frame
+                                        #  Vxx_map=float(P_vel_map[0,0]), Vxy_map=float(P_vel_map[0,1]), Vxz_map=float(P_vel_map[0,2]),
+                                        #  Vyx_map=float(P_vel_map[1,0]), Vyy_map=float(P_vel_map[1,1]), Vyz_map=float(P_vel_map[1,2]),
+                                        #  Vzx_map=float(P_vel_map[2,0]), Vzy_map=float(P_vel_map[2,1]), Vzz_map=float(P_vel_map[2,2]),
                                         ))
         return tracks_per_frame
     
-    def set_track_last_meas_xyz_map(self, track_id: int, meas_xyz: Tuple[float, float, float]) -> None:
-        """
-        Store last measurement data of the track in map frame
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.last_meas_xyz_map = np.array(meas_xyz, dtype=float)
-    
-    def set_track_classification(self, track_id: int, class_name: str) -> None:
-        """
-        Classification of the track based on Detectnet information in main.py
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.classification = class_name
-    
-    def set_track_pose_cov_in_map(self, track_id: int, pose_cov: PoseWithCovariance):
-        """
-        Store the transformed Pose with Covariance in map Frame
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.pose_cov_map = pose_cov
+    # def set_track_pose_cov_in_map(self, track_id: int, pose_cov: PoseWithCovariance):
+    #     """
+    #     Store the transformed Pose with Covariance in map Frame
+    #     """
+    #     tr = self.tracks.get(track_id)
+    #     if tr is not None:
+    #         tr.pose_cov_map = pose_cov
 
-    def set_track_twist_cov_in_map(self, track_id: int, twist_cov: TwistWithCovariance):
-        """
-        Store the transformed Twist with Covariance in map Frame
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.twist_cov_map = twist_cov
+    # def set_track_twist_cov_in_map(self, track_id: int, twist_cov: TwistWithCovariance):
+    #     """
+    #     Store the transformed Twist with Covariance in map Frame
+    #     """
+    #     tr = self.tracks.get(track_id)
+    #     if tr is not None:
+    #         tr.twist_cov_map = twist_cov
     
-    def set_track_state_estimation(self, track_id: int) -> None:
-        """
-        State Estimation of the track based on transformed track data
-        """
-        tr = self.tracks.get(track_id)
-        if tr is not None:
-            tr.push_history()
-            tr.classify_motion(dyn_speed_thresh=self.dyn_speed_thresh,
-                               dyn_conf_ratio=self.dyn_conf_ratio,
-                               pos_jitter_thresh=self.pos_jitter_thresh,
-                               min_history=3)
+    # def set_track_state_estimation(self, track_id: int) -> None:
+    #     """
+    #     State Estimation of the track based on transformed track data
+    #     """
+    #     tr = self.tracks.get(track_id)
+    #     if tr is not None:
+    #         tr.push_history()
+    #         tr.classify_motion(dyn_speed_thresh=self.dyn_speed_thresh,
+    #                            dyn_conf_ratio=self.dyn_conf_ratio,
+    #                            pos_jitter_thresh=self.pos_jitter_thresh,
+    #                            min_history=3)
     
     def _make_F(self, dt: float) -> np.ndarray:
         F = np.eye(6, dtype=float)

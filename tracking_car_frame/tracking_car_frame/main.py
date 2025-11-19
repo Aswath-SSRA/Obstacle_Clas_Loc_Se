@@ -10,15 +10,16 @@ from rclpy.node import Node
 from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan , CameraInfo
-from vision_msgs.msg import Detection2DArray
+from vision_msgs.msg import Detection2DArray, BoundingBox2D
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
 from ament_index_python.packages import get_package_share_directory
 from nav_msgs.msg import Odometry
-from geometry_msgs.msg import PointStamped, PoseWithCovarianceStamped, TwistWithCovarianceStamped, Vector3Stamped
-from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point, do_transform_pose_with_covariance_stamped, do_transform_vector3, transform_covariance
+from geometry_msgs.msg import PointStamped, PoseWithCovarianceStamped
+from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point, do_transform_pose_with_covariance_stamped
 from tracking_car_frame.gnn_tracking_state_estimation import GNNMultiTracker3DinCarFrame
-from obst_clas_loc_se_msgs.msg import TrackArray, Track
+from mot_msgs.msg import TrackArray, Track
+from typing import Optional, Tuple
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
@@ -60,7 +61,7 @@ class Obst_Class_Loc_Se(Node):
         #### LIDAR PROCESSING PARAMETERS ####
         # ROI and range filtering
         self.roi_range_min = 0.3
-        self.roi_range_max = 3.0
+        self.roi_range_max = 2.5
         """Based on Extrinsic Calibration of yaw offset(in degs) of -60 in
         car_description -> publish_model.launch.py file for CAR ID = 7"""
         self.roi_angle_min = math.radians(40)
@@ -76,6 +77,7 @@ class Obst_Class_Loc_Se(Node):
 
         #### CLUSTER CLASSIFICATION PARAMETERS ####
         self.current_detections = None
+        self.current_detections_stamp = None
         label_file_path = os.path.join(pkg_share, 'labels.txt')
         with open(label_file_path, 'r') as f:
             self.labels = [line.strip() for line in f.readlines()]
@@ -155,13 +157,10 @@ class Obst_Class_Loc_Se(Node):
 
         # Tracking, State Estimation and Classification
         self.tracker.update_dt(dt)
-        tracks_car = self.tracker.main_track_processor(current_meas)
-        for tr in tracks_car:
-            # Performs obstacle classification of the track
-            if trans_car2cam is None:
-                continue
-            track_class_name = self.clas_tracks(tr, trans_car2cam)
-            self.tracker.set_track_classification(tr['track_id'], track_class_name)
+        tracks= self.tracker.main_track_processor(current_meas)
+        for tr in tracks:
+            # Set defaults for the track
+            self.tracker.set_track_defaults(tr)
 
             # Store the raw measurement in map frame
             if trans_car2map is None:
@@ -170,30 +169,53 @@ class Obst_Class_Loc_Se(Node):
                 raw_meas_map = self.transform_point(tr['meas_x_car'], tr['meas_y_car'], tr['meas_z_car'],
                                                                 self.car_frame, trans_car2map)
                 if raw_meas_map is not None:
-                    self.tracker.set_track_last_meas_xyz_map(track_id=tr['track_id'], meas_xyz= (raw_meas_map.point.x,
-                                                                                                raw_meas_map.point.y,
-                                                                                                raw_meas_map.point.z))
+                    tr['meas_x_map'] = raw_meas_map.point.x
+                    tr['meas_y_map'] = raw_meas_map.point.y
+                    tr['meas_z_map'] = raw_meas_map.point.z
             
-            # Transform from car_frame to map_frame for state estimation
-            tr_map_transform = self.transform_pose_twist_cov(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
+            # Transform from pose in car_frame to map_frame
+            tr_pose_cov_map = self.transform_pose__cov(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
                                                                   p_xx = tr['Pxx_car'], p_xy = tr['Pxy_car'], p_xz = tr['Pxz_car'],
                                                                   p_yx = tr['Pyx_car'], p_yy = tr['Pyy_car'], p_yz = tr['Pyz_car'],
                                                                   p_zx = tr['Pzx_car'], p_zy = tr['Pzy_car'], p_zz = tr['Pzz_car'],
-                                                                  vx = tr['kal_vx_car'], vy = tr['kal_vy_car'] , vz = tr['kal_vz_car'],
-                                                                  v_xx = tr['Vxx_car'], v_xy = tr['Vxy_car'], v_xz = tr['Vxz_car'],
-                                                                  v_yx = tr['Vyx_car'], v_yy = tr['Vyy_car'], v_yz = tr['Vyz_car'],
-                                                                  v_zx = tr['Vzx_car'], v_zy = tr['Vzy_car'], v_zz = tr['Vzz_car'],
                                                                   source_frame = self.car_frame,
                                                                   transform = trans_car2map)
-            if not tr_map_transform:
+            if not tr_pose_cov_map:
                 continue
 
-            tr_pose_cov_map, tr_twist_cov_map = tr_map_transform
-            if tr_pose_cov_map is not None and tr_twist_cov_map is not None:
-                self.tracker.set_track_pose_cov_in_map(track_id=tr['track_id'], pose_cov = tr_pose_cov_map.pose)
-                self.tracker.set_track_twist_cov_in_map(track_id=tr['track_id'], twist_cov = tr_twist_cov_map.twist)
-                self.tracker.set_track_state_estimation(track_id=tr['track_id'])
+            tr_pos_map = tr_pose_cov_map.pose.pose.position
+            # Edge cause: ignore unwanted measurements according to map frame
+            if tr_pos_map.x < 0 or tr_pos_map.y < 0:
+                self.get_logger().info(f"Track {tr['track_id']} in map_frame: ({tr_pos_map.x}, {tr_pos_map.y}) ignored")
+                continue
 
+            tr['kal_x_map'] = tr_pos_map.x; tr['kal_y_map'] = tr_pos_map.y; tr['kal_z_map'] = tr_pos_map.z
+            tr_pcov_map = tr_pose_cov_map.pose.covariance
+            tr['Pxx_map'] = tr_pcov_map[0]; tr['Pxy_map'] = tr_pcov_map[1]; tr['Pxz_map'] = tr_pcov_map[2]
+            tr['Pyx_map'] = tr_pcov_map[6]; tr['Pyy_map'] = tr_pcov_map[7]; tr['Pyz_map'] = tr_pcov_map[8]
+            tr['Pzx_map'] = tr_pcov_map[12];  tr['Pzy_map'] = tr_pcov_map[13]; tr['Pzz_map'] = tr_pcov_map[14]
+
+            # Push this Kalman pose in map frame into the track's history
+            self.tracker.push_map_position(
+                tr['track_id'],
+                tr['kal_x_map'],
+                tr['kal_y_map'],
+                tr['kal_z_map'],
+            )
+
+            # Performs obstacle classification of the track
+            if trans_car2cam is None:
+                continue
+            track_class_name, track_bbox = self.clas_tracks(tr, trans_car2cam)
+            tr['class_name'] = track_class_name
+            tr['bbox'] = track_bbox
+
+            # Perform state estimation of the track
+            v_abs_car = self.compute_abs_velocity_car(tr)
+            self.tracker.set_track_state_from_abs_velocity(
+                tr['track_id'],
+                v_abs_car[0], v_abs_car[1], v_abs_car[2]
+            )
 
             def fmt(val):
                 return f"{val:.4f}" if isinstance(val, (float, int)) else None
@@ -208,12 +230,11 @@ class Obst_Class_Loc_Se(Node):
                 f"meas_map=({fmt(tr['meas_x_map'])}, {fmt(tr['meas_y_map'])}, {fmt(tr['meas_z_map'])}) "
                 f"vel_car=({fmt(tr['kal_vx_car'])}, {fmt(tr['kal_vy_car'])}, {fmt(tr['kal_vz_car'])})\n"
                 f"   kal_car=({fmt(tr['kal_x_car'])}, {fmt(tr['kal_y_car'])}, {fmt(tr['kal_z_car'])}) "
-                f"kal_map=({fmt(tr['kal_x_map'])}, {fmt(tr['kal_y_map'])}, {fmt(tr['kal_z_map'])}) "
-                f"vel_map=({fmt(tr['kal_vx_map'])}, {fmt(tr['kal_vy_map'])}, {fmt(tr['kal_vz_map'])})\n"
+                f"kal_map=({fmt(tr['kal_x_map'])}, {fmt(tr['kal_y_map'])}, {fmt(tr['kal_z_map'])})\n"
             )
       
-        # # Publish tracks in the current frame
-        # self._publish_tracks(tracks)
+        # Publish tracks in the current frame
+        self._publish_tracks(tracks)
         
 
     def detection_callback(self, msg):
@@ -221,6 +242,7 @@ class Obst_Class_Loc_Se(Node):
         Callback to receive the latest Detectnet information
         """
         self.current_detections = msg.detections
+        self.current_detections_stamp = msg.header.stamp
     
     def camera_info_callback(self, msg):
         """
@@ -331,48 +353,90 @@ class Obst_Class_Loc_Se(Node):
         tr_array = TrackArray()
         tr_array.header.stamp = self.lidar_stamp
         tr_array.header.frame_id = self.map_frame
-        tr_array.no_of_tracks = len(tracks)
-        for track in sorted(tracks.items()):
+        tr_array.no_of_tracks = 0
+        for track in tracks:
+            # Skip tracks that don't have a valid map pose
+            if (
+                track.get('kal_x_map') is None or
+                track.get('kal_y_map') is None or
+                track.get('kal_z_map') is None
+            ):
+                self.get_logger().info(
+                    f"Skipping Track {track['track_id']} in publish: no valid map pose"
+                )
+                continue
+
             tr = Track()
             tr.track_id = track['track_id']
             tr.obs_classification = str(track['class_name'])
+            bbox = track.get('bbox', None)
+            if bbox is not None:
+                tr.obs_bbox = bbox
+            else:
+                # explicitly clear any bbox
+                tr.obs_bbox.size_x = 0.0
+                tr.obs_bbox.size_y = 0.0
             tr.obs_state = str(track['state'])
 
-            tr.raw_meas.x = float(track['meas_x']) if track['meas_x'] is not None else float('nan')
-            tr.raw_meas.y = float(track['meas_y']) if track['meas_y'] is not None else float('nan')
-            tr.raw_meas.z = float(track['meas_z']) if track['meas_z'] is not None else float('nan')
+            tr.raw_meas_car.x = float(track['meas_x_car']) if track['meas_x_car'] is not None else float('nan')
+            tr.raw_meas_car.y = float(track['meas_y_car']) if track['meas_y_car'] is not None else float('nan')
+            tr.raw_meas_car.z = float(track['meas_z_car']) if track['meas_z_car'] is not None else float('nan')
 
-            tr.kalman_odom.header.stamp = self.lidar_stamp
-            tr.kalman_odom.header.frame_id = self.map_frame
-            tr.kalman_odom.child_frame_id = f"Track_{track['track_id']}"
+            tr.kalman_odom_car.header.stamp = self.lidar_stamp
+            tr.kalman_odom_car.header.frame_id = self.car_frame
+            tr.kalman_odom_car.child_frame_id = f"Track_{track['track_id']}"
 
-            kal_position = tr.kalman_odom.pose.pose.position
-            kal_position.x = track['kal_x']
-            kal_position.y = track['kal_y']
-            kal_position.z = track['kal_z']
+            kal_position = tr.kalman_odom_car.pose.pose.position
+            kal_position.x = track['kal_x_car']
+            kal_position.y = track['kal_y_car']
+            kal_position.z = track['kal_z_car']
 
-            kal_orient = tr.kalman_odom.pose.pose.orientation
+            kal_orient = tr.kalman_odom_car.pose.pose.orientation
             kal_orient.x = kal_orient.y = kal_orient.z = 0.0
             kal_orient.w = 1.0
 
-            kal_tw_linear = tr.kalman_odom.twist.twist.linear
-            kal_tw_linear.x = track['kal_vx']
-            kal_tw_linear.y = track['kal_vy']
-            kal_tw_linear.z = track['kal_vz']
+            kal_tw_linear = tr.kalman_odom_car.twist.twist.linear
+            kal_tw_linear.x = track['kal_vx_car']
+            kal_tw_linear.y = track['kal_vy_car']
+            kal_tw_linear.z = track['kal_vz_car']
 
-            pose_cov = tr.kalman_odom.pose.covariance
+            pose_cov = tr.kalman_odom_car.pose.covariance
             pose_cov[:] = [0.0]*36
-            pose_cov[0] = track['Pxx']; pose_cov[1] = track['Pxy']; pose_cov[2] = track['Pxz']
-            pose_cov[6] = track['Pyx']; pose_cov[7] = track['Pyy']; pose_cov[8] = track['Pyz']
-            pose_cov[12] = track['Pzx']; pose_cov[13] = track['Pzy']; pose_cov[14] = track['Pzz']
+            pose_cov[0] = track['Pxx_car']; pose_cov[1] = track['Pxy_car']; pose_cov[2] = track['Pxz_car']
+            pose_cov[6] = track['Pyx_car']; pose_cov[7] = track['Pyy_car']; pose_cov[8] = track['Pyz_car']
+            pose_cov[12] = track['Pzx_car']; pose_cov[13] = track['Pzy_car']; pose_cov[14] = track['Pzz_car']
 
-            twist_cov = tr.kalman_odom.twist.covariance
+            twist_cov = tr.kalman_odom_car.twist.covariance
             twist_cov[:] = [0.0]*36
-            twist_cov[0] = track['Vxx']; twist_cov[1] = track['Vxy']; twist_cov[2] = track['Vxz']
-            twist_cov[6] = track['Vyx']; twist_cov[7] = track['Vyy']; twist_cov[8] = track['Vyz']
-            twist_cov[12] = track['Vzx']; twist_cov[13] = track['Vzy']; twist_cov[14] = track['Vzz']
+            twist_cov[0] = track['Vxx_car']; twist_cov[1] = track['Vxy_car']; twist_cov[2] = track['Vxz_car']
+            twist_cov[6] = track['Vyx_car']; twist_cov[7] = track['Vyy_car']; twist_cov[8] = track['Vyz_car']
+            twist_cov[12] = track['Vzx_car']; twist_cov[13] = track['Vzy_car']; twist_cov[14] = track['Vzz_car']
+
+            tr.raw_meas_map.x = float(track['meas_x_map']) if track['meas_x_map'] is not None else float('nan')
+            tr.raw_meas_map.y = float(track['meas_y_map']) if track['meas_y_map'] is not None else float('nan')
+            tr.raw_meas_map.z = float(track['meas_z_map']) if track['meas_z_map'] is not None else float('nan')
+
+            tr.kalman_odom_map.header.stamp = self.lidar_stamp
+            tr.kalman_odom_map.header.frame_id = self.map_frame
+            tr.kalman_odom_map.child_frame_id = f"Track_{track['track_id']}"
+
+            kal_position = tr.kalman_odom_map.pose.pose.position
+            kal_position.x = track['kal_x_map']
+            kal_position.y = track['kal_y_map']
+            kal_position.z = track['kal_z_map']
+
+            kal_orient = tr.kalman_odom_map.pose.pose.orientation
+            kal_orient.x = kal_orient.y = kal_orient.z = 0.0
+            kal_orient.w = 1.0
+
+            pose_cov = tr.kalman_odom_map.pose.covariance
+            pose_cov[:] = [0.0]*36
+            pose_cov[0] = track['Pxx_map']; pose_cov[1] = track['Pxy_map']; pose_cov[2] = track['Pxz_map']
+            pose_cov[6] = track['Pyx_map']; pose_cov[7] = track['Pyy_map']; pose_cov[8] = track['Pyz_map']
+            pose_cov[12] = track['Pzx_map']; pose_cov[13] = track['Pzy_map']; pose_cov[14] = track['Pzz_map']
 
             tr_array.tracks.append(tr)
+            tr_array.no_of_tracks += 1
         
         self.pub_tracks.publish(tr_array)
 
@@ -424,20 +488,14 @@ class Obst_Class_Loc_Se(Node):
         transformed_point = do_transform_point(point_stamped, transform)
         return transformed_point
 
-    def transform_pose_twist_cov(self, x, y, z,
+    def transform_pose__cov(self, x, y, z,
                                  p_xx, p_xy, p_xz,
                                  p_yx, p_yy, p_yz,
                                  p_zx, p_zy, p_zz,
-                                 vx, vy, vz,
-                                 v_xx, v_xy, v_xz,
-                                 v_yx, v_yy, v_yz,
-                                 v_zx, v_zy, v_zz,
                                  source_frame, transform):
         """
-        Transform pose and build ABSOLUTE velocity in map:
-          v_obj_car = v_rel_car + v_ego_car + omega * p_car
-          v_obj_map = R_map_car * v_obj_car
-        Covariances are rotated; add a small inflation for omega*p.
+        Performs Coordinate Transformation from source_frame to target_frame.
+        Returns a PoseWithCovarianceStamped in the target frame.
         """
 
         # Create PoseWithCovarianceStamped in Car frame
@@ -453,122 +511,10 @@ class Obst_Class_Loc_Se(Node):
         pose_cov[6] = p_yx; pose_cov[7] = p_yy; pose_cov[8] = p_yz
         pose_cov[12] = p_zx; pose_cov[13] = p_zy; pose_cov[14] = p_zz
 
-        # # Create TwistWithCovarianceStamped in source frame
-        # tw_cov_stamped = TwistWithCovarianceStamped()
-        # tw_cov_stamped.header.stamp = transform.header.stamp
-        # tw_cov_stamped.header.frame_id = source_frame
-        # tw_cov_stamped.twist.twist.linear.x = float(vx)
-        # tw_cov_stamped.twist.twist.linear.y = float(vy)
-        # tw_cov_stamped.twist.twist.linear.z = float(vz)
-        # tw_cov = tw_cov_stamped.twist.covariance
-        # tw_cov[:] = [0.0]*36
-        # tw_cov[0]  = v_xx; tw_cov[1]  = v_xy; tw_cov[2]  = v_xz
-        # tw_cov[6]  = v_yx; tw_cov[7]  = v_yy; tw_cov[8]  = v_yz
-        # tw_cov[12] = v_zx; tw_cov[13] = v_zy; tw_cov[14] = v_zz
-
         # Transform pose (position + covariance) to map
         transformed_pose_cov = do_transform_pose_with_covariance_stamped(pose_cov_stamped, transform)
 
-        # Build absolute velocity in car frame
-        v_rel_car = np.array([float(vx), float(vy), float(vz)], dtype=float)
-        v_ego_car = np.array([self._ego_vx_car, self._ego_vy_car, self._ego_vz_car], dtype=float)
-
-        # omega x p (only planar yaw-rate)
-        p_car = np.array([float(x), float(y)], dtype=float)
-        omega_cross_p_xy = self._omega_cross_p2d(self.ego_yawrate, p_car)
-        v_abs_car = v_rel_car.copy()
-        v_abs_car[0] += v_ego_car[0] + omega_cross_p_xy[0]
-        v_abs_car[1] += v_ego_car[1] + omega_cross_p_xy[1]
-        v_abs_car[2] += v_ego_car[2]  # usually 0 in our setup
-
-        # Rotate absolute velocity to map
-        # Use do_transform_vector3 to apply rotation (no translation)
-        v_abs_car_st = Vector3Stamped()
-        v_abs_car_st.header.stamp = transform.header.stamp
-        v_abs_car_st.header.frame_id = source_frame
-        v_abs_car_st.vector.x = float(v_abs_car[0])
-        v_abs_car_st.vector.y = float(v_abs_car[1])
-        v_abs_car_st.vector.z = float(v_abs_car[2])
-
-        v_abs_map_st = do_transform_vector3(v_abs_car_st, transform)
-
-        # Build TwistWithCovarianceStamped in Map Frame 
-        transformed_twist_cov = TwistWithCovarianceStamped()
-        transformed_twist_cov.header = transform.header
-        transformed_twist_cov.twist.twist.linear = v_abs_map_st.vector
-        # no angular estimate from tracker
-        transformed_twist_cov.twist.twist.angular.x = 0.0
-        transformed_twist_cov.twist.twist.angular.y = 0.0
-        transformed_twist_cov.twist.twist.angular.z = 0.0
-
-        # Start from velocity covariance in CAR (your KF block)
-        tw_cov_src = [0.0]*36
-        tw_cov_src[0]  = v_xx; tw_cov_src[1]  = v_xy; tw_cov_src[2]  = v_xz
-        tw_cov_src[6]  = v_yx; tw_cov_src[7]  = v_yy; tw_cov_src[8]  = v_yz
-        tw_cov_src[12] = v_zx; tw_cov_src[13] = v_zy; tw_cov_src[14] = v_zz
-
-        # Inflate a bit for omega×p uncertainty (simple, conservative)
-        r2 = float(x*x + y*y)
-        yaw_var = max(1e-4, abs(self.ego_yawrate)*1e-2)  # crude; tune if needed
-        tw_cov_src[0] += yaw_var * r2
-        tw_cov_src[7] += yaw_var * r2
-
-        # Also set large angular var so transform_covariance is well-posed
-        tw_cov_src[21] = 1e6; tw_cov_src[28] = 1e6; tw_cov_src[35] = 1e6
-
-        tw_cov_trg = transform_covariance(tw_cov_src, transform)
-        transformed_twist_cov.twist.covariance = tw_cov_trg
-
-        # --- OPTIONAL: debug print (kept concise) ---
-        def clamp_eps(v, eps=1e-4):
-            return 0.0 if abs(v) < eps else v
-        self.get_logger().info(
-            f"Ego_Twist: vel_car({clamp_eps(self._ego_vx_car)}, {clamp_eps(self._ego_vy_car)}, {clamp_eps(self._ego_vz_car)})\n"
-            f"                                                      yawrate={clamp_eps(self.ego_yawrate)}"
-        )
-
-        return transformed_pose_cov, transformed_twist_cov
-        
-    # def do_transform_twist_with_covariance_stamped(self, twist: TwistWithCovarianceStamped, transform, ang_var: float = 1e6):
-    #     """
-    #     Perform Coordinate Transformation of TwistWithCovariance(only linear) based on transform
-    #     Assumed Angular Variance since not estimated in Tracking
-    #     Returns TwistWithCovarianceStamped based on transformation frame
-    #     """
-
-    #     # Rotate linear velocity
-    #     lin_src = Vector3Stamped()
-    #     lin_src.header = twist.header
-    #     lin_src.vector = twist.twist.twist.linear
-    #     lin_trg = do_transform_vector3(lin_src, transform)
-
-    #     # Set angular velocity to zero(not estimated)
-    #     ang_trg = Vector3Stamped()
-    #     ang_trg.header = transform.header
-    #     ang_trg.vector.x = 0.0
-    #     ang_trg.vector.y = 0.0
-    #     ang_trg.vector.z = 0.0
-
-    #     # Build Covariance
-    #     tw_cov = list(twist.twist.covariance)
-    #     cov_src = [0.0] * 36
-
-    #     # Fill Linear Variance
-    #     cov_src[0]  = tw_cov[0];  cov_src[1]  = tw_cov[1];  cov_src[2]  = tw_cov[2]
-    #     cov_src[6]  = tw_cov[6];  cov_src[7]  = tw_cov[7];  cov_src[8]  = tw_cov[8]
-    #     cov_src[12] = tw_cov[12]; cov_src[13] = tw_cov[13]; cov_src[14] = tw_cov[14]
-    #     # Fill Angular Variance
-    #     cov_src[21] = ang_var; cov_src[28] = ang_var; cov_src[35] = ang_var
-
-    #     cov_trg = transform_covariance(cov_src, transform)
-
-    #     transformed_tw_cov_stamped = TwistWithCovarianceStamped()
-    #     transformed_tw_cov_stamped.header = transform.header
-    #     transformed_tw_cov_stamped.twist.twist.linear = lin_trg.vector
-    #     transformed_tw_cov_stamped.twist.twist.angular = ang_trg.vector
-    #     transformed_tw_cov_stamped.twist.covariance = cov_trg
-
-    #     return transformed_tw_cov_stamped
+        return transformed_pose_cov
     
     ############################## Localization of Cluster Centroids in Map Frame ##############################
 
@@ -612,13 +558,21 @@ class Obst_Class_Loc_Se(Node):
 
     ############################## Classification of Tracks in Camera Intrinsic Frame ##############################
 
-    def clas_tracks(self, track_in_car, transform):
+    def clas_tracks(self, track_in_car, transform)-> Tuple[str, Optional[BoundingBox2D]]:
         """
         Classify each tracks based on the latest detections.
         """
         if self.current_detections is None:
             self.get_logger().info("No current detections available for classification")
-            return "UNKNOWN"
+            return "UNKNOWN", None
+        
+        if self.current_detections_stamp is not None:
+            # Crude age check, 0.3 s tolerance
+            dt = (self.lidar_stamp.sec - self.current_detections_stamp.sec) + \
+                (self.lidar_stamp.nanosec - self.current_detections_stamp.nanosec) * 1e-9
+            if abs(dt) > 0.3:
+                self.get_logger().info(f"Detections too old (dt={dt:.3f}s), skipping classification")
+                return "UNKNOWN", None
         
         tr_x_car, tr_y_car, tr_z_car = track_in_car['kal_x_car'], track_in_car['kal_y_car'], track_in_car['kal_z_car']
 
@@ -627,24 +581,24 @@ class Obst_Class_Loc_Se(Node):
                                                         self.car_frame, transform)
         if track_cam is None:
             self.get_logger().info("No track_cam in clas_tracks()")
-            return "UNKNOWN"
+            return "UNKNOWN", None
         
         # Classify based on the latest detections
         return self.classify_track(track_cam)
     
-    def classify_track(self, tr_cam):
+    def classify_track(self, tr_cam)-> Tuple[str, Optional[BoundingBox2D]]:
         """
         Given a track already transformed into the camera optical frame,
         project to pixel and match with the latest 2D detections.
         Returns a final label string (after remap) or None.
         """
         if self.current_detections is None or len(self.current_detections) == 0:
-            return "UNKNOWN"
+            return "UNKNOWN", None
 
         # Project to pixel_coordinates
         pixel_coords = self.project_to_pixel(tr_cam)
         if pixel_coords is None:
-            return None
+            return "UNKNOWN", None
 
         u, v = pixel_coords
 
@@ -668,9 +622,9 @@ class Obst_Class_Loc_Se(Node):
             label_index = int(raw_id.encode('latin1')[0])
             remapped_id = self.remap.get(label_index, 0)
             class_name = self.custom_classes[remapped_id]
-            return class_name
+            return class_name, detection.bbox
         
-        return "UNKNOWN"  # If no match found, return UNKNOWN
+        return "UNKNOWN", None  # If no match found, return UNKNOWN with no bbox
 
     
     def project_to_pixel(self, tr_cam):
@@ -696,6 +650,37 @@ class Obst_Class_Loc_Se(Node):
         v = int((y * self.fy / z) + self.cy)
         return u, v
 
+    ############################## State Estimation of Tracks in Car Frame ##############################
+    def compute_abs_velocity_car(self, track_dict):
+        """
+        Compute absolute obstacle velocity in car frame from KF relative velocity,
+        ego velocity and yaw-rate.
+        """
+        # KF relative velocity
+        vx_rel = float(track_dict['kal_vx_car'])
+        vy_rel = float(track_dict['kal_vy_car'])
+        vz_rel = float(track_dict['kal_vz_car'])
+        v_rel_car = np.array([vx_rel, vy_rel, vz_rel], dtype=float)
+
+        # Smoothed ego velocity in car frame
+        v_ego_car = np.array(
+            [self._ego_vx_car, self._ego_vy_car, self._ego_vz_car],
+            dtype=float
+        )
+
+        # Rotational component omega x p (2D)
+        p_car_xy = np.array(
+            [track_dict['kal_x_car'], track_dict['kal_y_car']],
+            dtype=float
+        )
+        omega_xy = self._omega_cross_p2d(self.ego_yawrate, p_car_xy)
+
+        v_abs_car = v_rel_car.copy()
+        v_abs_car[0] += v_ego_car[0] + omega_xy[0]
+        v_abs_car[1] += v_ego_car[1] + omega_xy[1]
+        v_abs_car[2] += v_ego_car[2]
+
+        return v_abs_car
 
 def main(args=None):
     """
