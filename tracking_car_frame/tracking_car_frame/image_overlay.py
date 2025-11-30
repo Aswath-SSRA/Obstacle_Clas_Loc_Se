@@ -34,7 +34,7 @@ class TrackOverlayNode(Node):
 
         # If we never received tracks yet => just show raw image
         if self.last_tracks is None or self.last_tracks_stamp is None:
-            cv2.imshow("tracks_overlay", img)
+            cv2.imshow("obstacles_overlay(tracking_car_frame)", img)
             cv2.waitKey(1)
             return
 
@@ -43,7 +43,7 @@ class TrackOverlayNode(Node):
 
         # If tracks are too old => show raw image, no boxes
         if age > 0.5:
-            cv2.imshow("tracks_overlay", img)
+            cv2.imshow("obstacles_overlay(tracking_car_frame)", img)
             cv2.waitKey(1)
             return
 
@@ -111,7 +111,7 @@ class TrackOverlayNode(Node):
                         font, font_scale, color_text, thickness, cv2.LINE_AA)
 
         # Always update window
-        cv2.imshow("tracks_overlay", img)
+        cv2.imshow("obstacles_overlay(tracking_car_frame)", img)
         cv2.waitKey(1)
 
 ############################ In Modelcity System ############################
@@ -183,13 +183,13 @@ class TrackOverlayNode(Node):
     #         margin = 4
     #         gap    = 2
 
-    #         #  line inside the box (class name) 
+    #         #  line inside the box (class name)
     #         text_in_x = x0 + margin
     #         text_in_y = y0 + margin + h_in
     #         if text_in_y > y1 - margin:
     #             text_in_y = max(y0 + margin + h_in, y1 - margin)
 
-    #         #  line above the box (ID + state) 
+    #         #  line above the box (ID + state)
     #         text_out_x = x0 + margin
     #         text_out_y = y0 - gap
     #         min_baseline = h_out + margin

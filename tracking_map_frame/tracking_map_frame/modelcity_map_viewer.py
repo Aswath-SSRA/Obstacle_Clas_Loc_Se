@@ -202,7 +202,7 @@ class ModelCityMapViewer(Node):
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, center_color, 1, cv2.LINE_AA)
 
         # Show window 
-        cv2.imshow("ModelCity Map Viewer", vis)
+        cv2.imshow("ModelCity Map Viewer(tracking_map_frame)", vis)
         cv2.waitKey(1)
 
 

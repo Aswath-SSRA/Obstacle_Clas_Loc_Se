@@ -11,7 +11,7 @@ class ModelCityMapViewer(Node):
     def __init__(self):
         super().__init__("modelcity_map_viewer")
         self.get_logger().info("ModelCity Map Viewer node started")
-        pkg_share = get_package_share_directory("tracking_map_frame")
+        pkg_share = get_package_share_directory("tracking_car_frame")
 
         # Pixels correspond to 1 meter in map frame
         self.pixels_per_meter = self.declare_parameter(
@@ -202,7 +202,7 @@ class ModelCityMapViewer(Node):
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, center_color, 1, cv2.LINE_AA)
 
         # Show window 
-        cv2.imshow("ModelCity Map Viewer", vis)
+        cv2.imshow("ModelCity Map Viewer(tracking_car_frame)", vis)
         cv2.waitKey(1)
 
 

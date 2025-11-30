@@ -90,7 +90,9 @@ class Obst_Class_Loc_Se(Node):
         self.fx = self.fy = self.cx = self.cy = None
 
     def lidar_callback(self, msg:LaserScan):
-
+        """
+        Process one LiDAR scan: extract ROI points, cluster in map frame, update & classify tracks, then publish the current TrackArray
+        """
         # Computing the time difference(dt) using the header stamp
         self.lidar_stamp = msg.header.stamp
         # Listen to all transformation required for this pipeline

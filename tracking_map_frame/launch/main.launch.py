@@ -11,6 +11,19 @@ def generate_launch_description():
         FindPackageShare('tracking_map_frame'), 'resource', 'rviz_view.rviz'
     ])
 
+    plotjuggler_cfg = PathJoinSubstitution([
+        FindPackageShare('tracking_map_frame'),
+        'resource',
+        'plot_static.xml'
+    ])
+
+    av_localize_node = Node(
+        package='tracking_map_frame',
+        executable='av_localizer',   # must match setup.py console_scripts
+        name='av_localizer',
+        output='screen',
+    )
+
     obst_main_node = Node(
         package='tracking_map_frame',
         executable='obst_main',   # must match setup.py console_scripts
@@ -48,10 +61,20 @@ def generate_launch_description():
         arguments=['-d', rviz_cfg],
         output='screen',
     )
+    
+    plotjuggler_node = Node(
+        package='plotjuggler',
+        executable='plotjuggler',
+        name='plotjuggler',
+        arguments=['-l', plotjuggler_cfg],   # same as your working CLI
+        output='screen',
+    )
 
+    ld.add_action(av_localize_node)
     ld.add_action(obst_main_node)
     ld.add_action(img_overlay_node)
     ld.add_action(map_viewer_node)
     ld.add_action(tf_static_link)
-    ld.add_action(rviz2_file)
+    ld.add_action(plotjuggler_node)
+    # ld.add_action(rviz2_file)
     return ld

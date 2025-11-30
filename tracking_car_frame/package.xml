@@ -13,7 +13,10 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>
 
-  <depend>obst_clas_loc_se_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>mocap4r2_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>mot_msgs</depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
