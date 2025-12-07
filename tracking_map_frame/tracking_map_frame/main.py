@@ -91,7 +91,7 @@ class Obst_Class_Loc_Se(Node):
 
     def lidar_callback(self, msg:LaserScan):
         """
-        Process one LiDAR scan: extract ROI points, cluster in map frame, update & classify tracks, then publish the current TrackArray
+        Process one LiDAR scan: extract ROI points, cluster in map frame, update & classify tracks, then publish the current TrackArray in map frame
         """
         # Computing the time difference(dt) using the header stamp
         self.lidar_stamp = msg.header.stamp
@@ -334,7 +334,6 @@ class Obst_Class_Loc_Se(Node):
                         f'No transformation from {self.map_frame} to {self.camera_frame}: {e}')
 
         return trans_lid2map, trans_map2cam
-
 
     def transform_point(self, x, y, z, source_frame, transform):
         """

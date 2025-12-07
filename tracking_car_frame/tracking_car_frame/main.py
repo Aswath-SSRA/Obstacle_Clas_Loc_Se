@@ -7,7 +7,6 @@ import rclpy
 import yaml
 import numpy as np
 from rclpy.node import Node
-from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan , CameraInfo
 from vision_msgs.msg import Detection2DArray, BoundingBox2D
@@ -20,8 +19,7 @@ from tf2_geometry_msgs.tf2_geometry_msgs import do_transform_point, do_transform
 from tracking_car_frame.gnn_tracking_state_estimation import GNNMultiTracker3DinCarFrame
 from mot_msgs.msg import TrackArray, Track
 from typing import Optional, Tuple
-from tf_transformations import quaternion_matrix , euler_from_quaternion
-
+from tf_transformations import quaternion_matrix
 
 class Obst_Class_Loc_Se(Node):
     def __init__(self):
@@ -97,26 +95,25 @@ class Obst_Class_Loc_Se(Node):
         self.fx = self.fy = self.cx = self.cy = None
 
         # Ego Vehicle Paratmeters
-        self._ego_vx_car = 0.0
-        self._ego_vy_car = 0.0
-        self._ego_vz_car = 0.0
-        self.ego_yawrate = 0.0
-        self._ema_alpha = 0.2  # smoothing for ego twist & yaw-rate
+        self._ego_vx_map = 0.0
+        self._ego_vy_map = 0.0
+        self._ego_vz_map = 0.0
+        self._R_map2car = None
+        self._ego_yawrate = 0.0
+        self._ema_alpha = 0.3  # smoothing for ego twist & yaw-rate
+
+    # Helper functions
+    def _ema(self, prev, new, alpha):
+        return (1.0 - alpha) * prev + alpha * new
 
     def lidar_callback(self, msg:LaserScan):
         """
-        Process a LiDAR scan: extract ROI, cluster points, update car-frame tracks with classification/state, transform to map_frame, and publish tracks
+        Process one LiDAR scan: extract ROI points, cluster in car frame, update & classify tracks, then publish the current TrackArray in both car and map frame
         """
         # Computing the time difference(dt) using the header stamp
         self.lidar_stamp = msg.header.stamp
         # Listen to all transformation required for this pipeline
         trans_lid2car, trans_car2cam, trans_car2map = self.listen_transformations()
-
-        # Build rotation matrix from car_frame to map_frame (if available)
-        R_car2map = None
-        if trans_car2map is not None:
-            R_car2map = self._rot_car_to_map(trans_car2map)
-
 
         current_time = self.lidar_stamp.sec + self.lidar_stamp.nanosec * 1e-9
         if self.last_time <= 0.0:
@@ -157,7 +154,7 @@ class Obst_Class_Loc_Se(Node):
 
         # Tracking, State Estimation and Classification
         self.tracker.update_dt(dt)
-        tracks= self.tracker.main_track_processor(current_meas)
+        tracks = self.tracker.main_track_processor(current_meas)
         for tr in tracks:
             # Set defaults for the track
             self.tracker.set_track_defaults(tr)
@@ -174,12 +171,13 @@ class Obst_Class_Loc_Se(Node):
                     tr['meas_z_map'] = raw_meas_map.point.z
             
             # Transform from pose in car_frame to map_frame
-            tr_pose_cov_map = self.transform_pose__cov(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
+            tr_pose_cov_map = self.transform_pose_cov(x = tr['kal_x_car'], y = tr['kal_y_car'] , z = tr['kal_z_car'],
                                                                   p_xx = tr['Pxx_car'], p_xy = tr['Pxy_car'], p_xz = tr['Pxz_car'],
                                                                   p_yx = tr['Pyx_car'], p_yy = tr['Pyy_car'], p_yz = tr['Pyz_car'],
                                                                   p_zx = tr['Pzx_car'], p_zy = tr['Pzy_car'], p_zz = tr['Pzz_car'],
                                                                   source_frame = self.car_frame,
                                                                   transform = trans_car2map)
+
             if not tr_pose_cov_map:
                 continue
 
@@ -210,32 +208,21 @@ class Obst_Class_Loc_Se(Node):
             tr['class_name'] = track_class_name
             tr['bbox'] = track_bbox
 
-            # Absolute velocity and state update
+            # Perform state estimation of the track
             has_meas = (
                 tr['meas_x_car'] is not None and
                 tr['meas_y_car'] is not None and
                 tr['meas_z_car'] is not None
             )
-
-            if R_car2map is not None and has_meas and tr['misses'] == 0:
-                v_abs_map = self.compute_abs_velocity_map(tr, R_car2map)
+            if has_meas and tr['misses'] == 0:
+                v_abs_map = self.compute_obstacle_vel_map(tr)
                 self.tracker.set_track_state_from_abs_velocity(
-                    tr['track_id'],
-                    float(v_abs_map[0]),
-                    float(v_abs_map[1]),
-                    float(v_abs_map[2]),
+                    tr['track_id'], v_abs_map = v_abs_map
                 )
-
-            # sync dict with tracker’s internal state (state may be unchanged if we skipped)
-            tr_obj = self.tracker.tracks.get(tr['track_id'])
-            if tr_obj is not None:
-                tr['state'] = tr_obj.state
 
             def fmt(val):
                 return f"{val:.4f}" if isinstance(val, (float, int)) else None
             
-            self.get_logger().info(f"[EGO_VEHICLE : ({self._ego_vx_car}, {self._ego_vx_car}, {self._ego_vx_car})]")
-
             self.get_logger().info(
                 f"\ntrack_id={tr['track_id']:2d} "
                 f"CLASS = {tr['class_name']}  "
@@ -272,40 +259,34 @@ class Obst_Class_Loc_Se(Node):
     def ego_odom_callback(self, msg: Odometry):
         """
         Callback to extract ego_vehicle twist information
-        We received the twist relative to the car_frame
+        We received the twist relative to the map_frame
         """
         # Store the twist
         vx_map = float(msg.twist.twist.linear.x)
         vy_map = float(msg.twist.twist.linear.y)
         vz_map = float(msg.twist.twist.linear.z)
-        quat_map = msg.pose.pose.orientation
+        quat = msg.pose.pose.orientation
         wz = float(msg.twist.twist.angular.z)  # yaw-rate (rad/s)
-
-        # Transform velocity from map_frame to car_frame
-        _, _, yaw = self.quat_to_euler(quat_map)
-        cos_y = np.cos(yaw)
-        sin_y = np.sin(yaw)
-        vx_car = cos_y * vx_map + sin_y * vy_map
-        vy_car = -sin_y * vx_map + cos_y * vy_map
-        vz_car = vz_map # no z motion
 
         # EMA smoothing
         a = self._ema_alpha
-        self._ego_vx_car = self._ema(self._ego_vx_car, vx_car, a)
-        self._ego_vy_car = self._ema(self._ego_vy_car, vy_car, a)
-        self._ego_vz_car = self._ema(self._ego_vz_car, vz_car, a)
-        self.ego_yawrate = self._ema(self.ego_yawrate, wz, a)
+        self._ego_vx_map = self._ema(self._ego_vx_map, vx_map, a)
+        self._ego_vy_map = self._ema(self._ego_vy_map, vy_map, a)
+        self._ego_vz_map = self._ema(self._ego_vz_map, vz_map, a)
+        self._ego_yawrate = self._ema(self._ego_yawrate, wz, a)
+        self._R_map2car = self._rot_mat(quat)
     
     # Helper functions
     def _ema(self, prev, new, alpha):
         return (1.0 - alpha) * prev + alpha * new
     
-    def quat_to_euler(self, q):
+    def _rot_mat(self, q):
         """
-        Converts quaternion to Euler angles (roll, pitch, yaw).
+        Build 3x3 rotation matrix R_car_map
         """
-        roll, pitch, yaw = euler_from_quaternion([q.x, q.y, q.z, q.w])
-        return roll, pitch, yaw
+        R = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
+        return R
+    
     ############################## Helper Functions for Lidar Callback ##############################
     
     def extract_roi_points(self, msg):
@@ -501,7 +482,7 @@ class Obst_Class_Loc_Se(Node):
             trans_car2map = self.tf_buffer.lookup_transform(self.map_frame, self.car_frame, rclpy.time.Time())
         except Exception as e:
             self.get_logger().warning(
-                        f'No transformation from {self.car_frame} to {self.map_frame}: {e}')
+                        f'No transformation from {self.car_frame} to {self.map_frame}: {e}')     
 
         return trans_lid2car, trans_car2cam, trans_car2map
 
@@ -523,7 +504,7 @@ class Obst_Class_Loc_Se(Node):
         transformed_point = do_transform_point(point_stamped, transform)
         return transformed_point
 
-    def transform_pose__cov(self, x, y, z,
+    def transform_pose_cov(self, x, y, z,
                                  p_xx, p_xy, p_xz,
                                  p_yx, p_yy, p_yz,
                                  p_zx, p_zy, p_zz,
@@ -685,68 +666,56 @@ class Obst_Class_Loc_Se(Node):
         v = int((y * self.fy / z) + self.cy)
         return u, v
 
-    ############################## State Estimation of Tracks in Car Frame ##############################
-    def compute_abs_velocity_map(self, track_dict, R_car2map):
+    ############################## State Estimation of Tracks estimated in Car Frame ##############################
+
+    def compute_obstacle_vel_map(self, track_dict):
         """
-        Compute absolute obstacle velocity in map frame from:
-        - KF relative velocity in car frame  (obstacle wrt car)
-        - ego velocity in car frame         (car wrt map, expressed in car frame)
-        - yaw-rate (rotating frame correction: omega x p)
-        - rotation car -> map (R_car2map)
-
-        Returns: np.array([vx_map, vy_map, vz_map])
+        Compute approximate obstacle velocity in map frame.
         """
+        # Obstacle velocity in car_frame (from KF)
+        vx_obs = float(track_dict['kal_vx_car'])
+        vy_obs = float(track_dict['kal_vy_car'])
+        vz_obs = float(track_dict['kal_vz_car'])
+        v_obs_car = np.array([vx_obs, vy_obs, vz_obs], dtype=float)
 
-        # 1) Obstacle RELATIVE velocity in car_frame (from KF)
-        vx_rel = float(track_dict['kal_vx_car'])
-        vy_rel = float(track_dict['kal_vy_car'])
-        vz_rel = float(track_dict['kal_vz_car'])
-        v_rel_car = np.array([vx_rel, vy_rel, vz_rel], dtype=float)
-
-        # 2) Ego (car) velocity in car_frame (smoothed from ego_odom)
-        v_ego_car = np.array(
-            [self._ego_vx_car, self._ego_vy_car, self._ego_vz_car],
+        # Ego_vehicle (car) velocity in map_frame (smoothed from ego_odom)
+        v_ego_map = np.array(
+            [self._ego_vx_map, self._ego_vy_map, self._ego_vz_map],
             dtype=float
         )
 
-        # 3) Position of obstacle in car_frame (for omega x p term)
-        px_car = float(track_dict['kal_x_car'])
-        py_car = float(track_dict['kal_y_car'])
-        pz_car = float(track_dict['kal_z_car'])
-        p_car = np.array([px_car, py_car, pz_car], dtype=float)
+        # Position of obstacle in map_frame
+        px_obs_car = float(track_dict['kal_x_car'])
+        py_obs_car = float(track_dict['kal_y_car'])
+        pz_obs_car = float(track_dict['kal_z_car'])
+        p_obs_car = np.array([px_obs_car, py_obs_car, pz_obs_car], dtype=float)
 
-        # 4) Rotational component in car_frame: omega x p
-        omega = np.array([0.0, 0.0, self.ego_yawrate], dtype=float)  # yaw-rate about z
-        omega_cross_p_car = np.cross(omega, p_car)
+        # Angular Velocity(Yaw rate) of ego_vehicle
+        omega = np.array([0.0, 0.0, self._ego_yawrate], dtype=float)
 
-        # 5) Obstacle ABSOLUTE velocity in car_frame
-        #    v_obs^car = v_rel^car + v_ego^car + omega x p
-        v_abs_car = v_rel_car + v_ego_car + omega_cross_p_car
+        # Cross Product of Yaw_Rate and Rotated Obstacle Position
+        p_obs_map = self._R_map2car @ p_obs_car
+        omega_cross_rot_obs_pos = np.cross(omega, p_obs_map)
 
-        # 6) Rotate into map_frame
-        v_abs_map = R_car2map @ v_abs_car
+        # Rotated Obstacle Velocity
+        rot_obs_vel = self._R_map2car @ v_obs_car
 
-        # Optional debug
-        def fmt(v):
-            return f"({v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f})"
-        tid = track_dict.get('track_id', -1)
+        # Velocity of Obstacle in Map_Frame
+        v_obs_map =  v_ego_map + omega_cross_rot_obs_pos + rot_obs_vel
+
+        # Speed
+        speed_car_map = np.linalg.norm(v_ego_map)
+        speed_obs_car = np.linalg.norm(v_obs_car)
+        speed_obs_map = np.linalg.norm(v_obs_map)
+
         self.get_logger().info(
-            f"[STATE-DEBUG] track_id={tid} "
-            f"v_rel_car={fmt(v_rel_car)} v_ego_car={fmt(v_ego_car)} "
-            f"omega_x_p={fmt(omega_cross_p_car)} v_abs_map={fmt(v_abs_map)}"
+            f"[VEL DEBUG] track_id= {track_dict['track_id']} "
+            f"spd_car_map = {speed_car_map:.3f} "
+            f"spd_obs_car = {speed_obs_car:.3f} "
+            f"spd_obs_map = {speed_obs_map:.3f}"
         )
+        return v_obs_map
 
-        return v_abs_map
-
-
-    def _rot_car_to_map(self, trans_car2map):
-        """
-        Build 3x3 rotation matrix R_map_car from a TransformStamped (map <- car).
-        """
-        q = trans_car2map.transform.rotation
-        R = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
-        return R
-    
 def main(args=None):
     """
     Entry point for the Obst_Class_Loc_Se node.

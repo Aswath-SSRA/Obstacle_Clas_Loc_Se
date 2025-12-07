@@ -5,7 +5,7 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from mocap4r2_msgs.msg import RigidBodies
-from geometry_msgs.msg import Quaternion,Accel
+from geometry_msgs.msg import Quaternion, AccelStamped
 from tf_transformations import euler_from_quaternion, quaternion_from_euler
 
 class AVLoc(Node):
@@ -20,7 +20,7 @@ class AVLoc(Node):
 
         self.pose_sub = self.create_subscription(RigidBodies, "/pose_modelcars", self.loc_callback, 10)
         self.odom_pub = self.create_publisher(Odometry, "/ego_odom", 10)
-        self.accel_pub = self.create_publisher(Accel, "/ego_accel", 10)
+        self.accel_pub = self.create_publisher(AccelStamped, "/ego_accel", 10)
         
         # State vector: [x, y, vx, vy, ax, ay, yaw, yaw_rate]
         self.state = np.zeros((8, 1))
@@ -103,7 +103,7 @@ class AVLoc(Node):
         Publishes the estimated odometry and acceleration data.
         """
         odom = Odometry()
-        accel = Accel()
+        accel = AccelStamped()
         odom.header.stamp = self.last_stamp
         odom.header.frame_id = "map"
         odom.child_frame_id = "7/base_link"
@@ -123,8 +123,11 @@ class AVLoc(Node):
         odom.twist.twist.angular.y = 0.0
         odom.twist.twist.angular.z = float(self.state[7])
 
-        accel.linear.x = float(self.state[4])
-        accel.linear.y = float(self.state[5])
+        accel.header.stamp = self.last_stamp
+        accel.header.frame_id = "map"
+        accel.accel.linear.x = float(self.state[4])
+        accel.accel.linear.y = float(self.state[5])
+        accel.accel.linear.z = 0.0
 
         self.odom_pub.publish(odom)
         self.accel_pub.publish(accel)
@@ -135,8 +138,8 @@ class AVLoc(Node):
         Spectral Density(phi_acc, phi_yaw, phi_yawrate) are assumed.
         """
         t = sp.symbols('t')
-        phi_acc = 0.5 #1.0
-        phi_yaw = 0.03 #0.05
+        phi_acc = 1.0 #0.5
+        phi_yaw = 0.05 #0.03
         phi_yawrate = 0.2
         Q_c = sp.zeros(8, 8)
         Q_c[4, 4] = phi_acc

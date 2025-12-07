@@ -22,10 +22,7 @@ MAX_MISSES     = 2          # delete after > 2 consecutive track misses
 CONFIRM_HITS   = 2          # initial tent => confirmed at the 2nd hits
 
 # Motion state tuning
-DYN_SPEED_THRESH  = 0.30    # m/s => 30 cm/s above the peak noise
-
-DYN_CONF_RATIO    = 1.5     # speed must be > 1.5 × vel_std
-POS_JITTER_THRESH = 0.03    # meters of recent position jitter
+DYN_SPEED_THRESH  = 0.10    # m/s
 MAX_POS_HIST_LEN  = 6       # max frames of position history
 DISP_THRESH       = 0.10    # meters of end-to-start displacement over window
 
@@ -92,11 +89,9 @@ class GNNMultiTracker3DinCarFrame:
                  confirm_hits: int = CONFIRM_HITS,
                  # motion classification params:
                  dyn_speed_thresh: float = DYN_SPEED_THRESH,
-                 dyn_conf_ratio: float = DYN_CONF_RATIO,
-                 pos_jitter_thresh: float = POS_JITTER_THRESH,
                  history_len: int = MAX_POS_HIST_LEN,
-                 accel_var: float = 0.05,
-                 meas_std: float = 0.04,
+                 accel_var: float = 0.3,
+                 meas_std: float = 0.03,
                  logger=None):
         self.dt = dt
         self.gate_d2 = gate_d2
@@ -105,10 +100,13 @@ class GNNMultiTracker3DinCarFrame:
         self.next_track_id = 1
         self.tracks: Dict[int, Track3D] = {}
 
+        # ego motion (car frame) used as known input
+        self.v_ego_car = np.zeros(3, dtype=float)  # [vx, vy, vz] in car_frame
+        self.a_ego_car = np.zeros(3, dtype=float)  # [ax, ay, az] in car_frame
+        self.omega_z = 0.0                         # yaw-rate about z (rad/s)
+
         # motion classification params
         self.dyn_speed_thresh = dyn_speed_thresh
-        self.dyn_conf_ratio = dyn_conf_ratio
-        self.pos_jitter_thresh = pos_jitter_thresh
         self.history_len = history_len
 
         # model params to rebuild F/Q on dt change
@@ -126,86 +124,65 @@ class GNNMultiTracker3DinCarFrame:
         tr = self.tracks.get(track_id)
         if tr is None:
             return
-        tr.pos_history.append((float(x_map), float(y_map), float(z_map)))
+        tr.pos_history.append((float(x_map), float(y_map), float(z_map)))    
 
     def set_track_state_from_abs_velocity(self,
-                                        track_id: int,
-                                        abs_vx: float,
-                                        abs_vy: float,
-                                        abs_vz: float,
-                                        speed_thresh: float = DYN_SPEED_THRESH) -> None:
+                                          track_id: int,
+                                          v_abs_map,
+                                          speed_thresh: float = DYN_SPEED_THRESH,
+                                          disp_thresh: float = DISP_THRESH,
+                                          min_history: int = 3) -> None:
         """
-        Update STATIC/DYNAMIC state using only the absolute velocity (in any inertial frame)
-        If speed > speed_thresh -> DYNAMIC, else STATIC.
+        Update STATIC/DYNAMIC state using:
+          - absolute obstacle speed in car frame (abs_vx, abs_vy, abs_vz)
+          - displacement in map frame over recent history.
+
+        An object is marked DYNAMIC only if:
+          - speed > speed_thresh  AND
+          - displacement in map frame > disp_thresh
+        Otherwise we treat it as STATIC (or keep previous state early on).
         """
         tr = self.tracks.get(track_id)
         if tr is None:
             return
 
-        speed = math.sqrt(abs_vx * abs_vx + abs_vy * abs_vy + abs_vz * abs_vz)
+        # Speed from absolute velocity in car frame
+        speed = np.linalg.norm(v_abs_map)
 
-        if self.logger is not None:
+        # Displacement in map frame from position history
+        disp = 0.0
+        if len(tr.pos_history) >= 2:
+            p0 = np.array(tr.pos_history[0], dtype=float)
+            p1 = np.array(tr.pos_history[-1], dtype=float)
+            disp = float(np.linalg.norm(p1 - p0))
+            dt_hist = self.dt * (len(tr.pos_history) - 1)
+            disp_vec = p1 - p0
+            # Finite-difference map-frame speed
+            fd_speed = np.linalg.norm(disp_vec[:2]) / dt_hist
             self.logger.info(
-                f"[STATE] track_id={track_id} | speed={speed:.3f} m/s "
-                f"(vx={abs_vx:.3f}, vy={abs_vy:.3f}, vz={abs_vz:.3f})"
+                f"[FD SPEED DEBUG] track_id={track_id} "
+                f"disp={np.linalg.norm(disp_vec[:2]):.3f} "
+                f"dt_hist={dt_hist:.3f} "
+                f"           fd_speed={fd_speed:.3f}"
             )
+        else:
+            fd_speed = 0.0
 
-        tr.state = "DYNAMIC" if speed > speed_thresh else "STATIC"
+        # If not enough history yet, be conservative (default STATIC)
+        if len(tr.pos_history) < min_history:
+            # only flip to DYNAMIC if speed is clearly large AND disp already big
+            if (speed > speed_thresh) and (disp > disp_thresh):
+                tr.state = "DYNAMIC"
+            else:
+                # keep whatever it was; initial default is STATIC
+                pass
+            return
 
-    # def set_track_state_from_abs_velocity(self,
-    #                                       track_id: int,
-    #                                       abs_vx: float,
-    #                                       abs_vy: float,
-    #                                       abs_vz: float,
-    #                                       speed_thresh: float = DYN_SPEED_THRESH,
-    #                                       disp_thresh: float = DISP_THRESH,
-    #                                       min_history: int = 3) -> None:
-    #     """
-    #     Update STATIC/DYNAMIC state using:
-    #       - absolute obstacle speed in car frame (abs_vx, abs_vy, abs_vz)
-    #       - displacement in map frame over recent history.
-
-    #     An object is marked DYNAMIC only if:
-    #       - speed > speed_thresh  AND
-    #       - displacement in map frame > disp_thresh
-    #     Otherwise we treat it as STATIC (or keep previous state early on).
-    #     """
-    #     tr = self.tracks.get(track_id)
-    #     if tr is None:
-    #         return
-
-    #     # speed from absolute velocity in car frame
-    #     speed = math.sqrt(abs_vx * abs_vx + abs_vy * abs_vy + abs_vz * abs_vz)
-
-    #     # optional debug logging
-    #     if self.logger is not None:
-    #         self.logger.info(
-    #             f"[CarFrame] track_id={track_id} | speed={speed:.3f} m/s "
-    #             f"(vx={abs_vx:.3f}, vy={abs_vy:.3f}, vz={abs_vz:.3f})"
-    #         )
-
-    #     # displacement in map frame from position history
-    #     disp = 0.0
-    #     if len(tr.pos_history) >= 2:
-    #         a = np.array(tr.pos_history[0], dtype=float)
-    #         b = np.array(tr.pos_history[-1], dtype=float)
-    #         disp = float(np.linalg.norm(b - a))
-
-    #     # If not enough history yet, be conservative (default STATIC)
-    #     if len(tr.pos_history) < min_history:
-    #         # only flip to DYNAMIC if speed is clearly large AND disp already big
-    #         if (speed > speed_thresh) and (disp > disp_thresh):
-    #             tr.state = "DYNAMIC"
-    #         else:
-    #             # keep whatever it was; initial default is STATIC
-    #             pass
-    #         return
-
-    #     # Full decision once we have enough history
-    #     if (speed > speed_thresh) and (disp > disp_thresh):
-    #         tr.state = "DYNAMIC"
-    #     else:
-    #         tr.state = "STATIC"
+        # Full decision once we have enough history
+        if (speed > speed_thresh) and (disp > disp_thresh):
+            tr.state = "DYNAMIC"
+        else:
+            tr.state = "STATIC"
     
     def set_track_defaults(self, tr : dict):
         """ 
@@ -345,7 +322,6 @@ class GNNMultiTracker3DinCarFrame:
                                         ))
         return tracks_per_frame
     
-    
     def _make_F(self, dt: float) -> np.ndarray:
         F = np.eye(6, dtype=float)
         F[0, 3] = dt
@@ -369,41 +345,6 @@ class GNNMultiTracker3DinCarFrame:
         return list(zip(rows, cols))
     
 ############################## Noise & model builders ##############################
-
-def _build_process_noise_3d(dt: float, accel_var: float) -> np.ndarray:
-    """
-    Continuous white-noise acceleration (CV) process noise for state:
-        [x, y, z, vx, vy, vz]
-    """
-    dt2 = math.pow(dt,2)
-    dt3 = math.pow(dt,3)
-    dt4 = math.pow(dt,4)
-
-    q11 = (dt4 / 4.0) * accel_var
-    q13 = (dt3 / 2.0) * accel_var
-    q33 = (dt2)       * accel_var
-
-    Q = np.zeros((6, 6), dtype=float)
-    # x axis (x, vx)
-    Q[0, 0] = q11
-    Q[0, 3] = q13
-    Q[3, 0] = q13
-    Q[3, 3] = q33
-    
-    # y axis (y, vy)
-    Q[1, 1] = q11
-    Q[1, 4] = q13
-    Q[4, 1] = q13
-    Q[4, 4] = q33
-    
-    # z axis (z, vz)
-    Q[2, 2] = q11
-    Q[2, 5] = q13
-    Q[5, 2] = q13
-    Q[5, 5] = q33
-
-    return Q
-
 def create_kalman_filter_3d(dt: float, meas_std: float = 0.03, accel_var: float = 0.3) -> KalmanFilter:
     """
     3D constant-velocity KF:
@@ -439,6 +380,39 @@ def create_kalman_filter_3d(dt: float, meas_std: float = 0.03, accel_var: float 
     ]).astype(float)
     return kf
 
+def _build_process_noise_3d(dt: float, accel_var: float) -> np.ndarray:
+    """
+    Continuous white-noise acceleration (CV) process noise for state:
+        [x, y, z, vx, vy, vz]
+    """
+    dt2 = math.pow(dt,2)
+    dt3 = math.pow(dt,3)
+    dt4 = math.pow(dt,4)
+
+    q11 = (dt4 / 4.0) * accel_var
+    q13 = (dt3 / 2.0) * accel_var
+    q33 = (dt2)       * accel_var
+
+    Q = np.zeros((6, 6), dtype=float)
+    # x axis (x, vx)
+    Q[0, 0] = q11
+    Q[0, 3] = q13
+    Q[3, 0] = q13
+    Q[3, 3] = q33
+    
+    # y axis (y, vy)
+    Q[1, 1] = q11
+    Q[1, 4] = q13
+    Q[4, 1] = q13
+    Q[4, 4] = q33
+    
+    # z axis (z, vz)
+    Q[2, 2] = q11
+    Q[2, 5] = q13
+    Q[5, 2] = q13
+    Q[5, 5] = q33
+
+    return Q
 
 def mahalanobis_d2(z: np.ndarray, x_prior: np.ndarray, P_prior: np.ndarray,
                    H: np.ndarray, R: np.ndarray) -> float:
@@ -453,4 +427,3 @@ def mahalanobis_d2(z: np.ndarray, x_prior: np.ndarray, P_prior: np.ndarray,
     except np.linalg.LinAlgError:
         return 1e12
     return float(y @ invS @ y)
-

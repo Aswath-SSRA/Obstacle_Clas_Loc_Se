@@ -62,19 +62,19 @@ def generate_launch_description():
         output='screen',
     )
 
-    # rviz2_file = Node(
-    #     package='rviz2',
-    #     executable='rviz2',
-    #     name='rviz2',
-    #     arguments=['-d', rviz_cfg],
-    #     output='screen',
-    # )
+    rviz2_file = Node(
+        package='rviz2',
+        executable='rviz2',
+        name='rviz2',
+        arguments=['-d', rviz_cfg],
+        output='screen',
+    )
 
     ld.add_action(av_localize_node)
     ld.add_action(obst_main_node)
     ld.add_action(img_overlay_node)
     ld.add_action(map_viewer_node)
     ld.add_action(tf_static_camera_link)
-    ld.add_action(plotjuggler_node)
+    # ld.add_action(plotjuggler_node)
     # ld.add_action(rviz2_file)
     return ld
