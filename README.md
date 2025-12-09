@@ -8,7 +8,7 @@ This repository contains two approaches that differ in which coordinate frame is
 ## System Overview
 
 <div align= "center">
-    <img src="/images/block_diagrame.png" alt="alt text" title="Title" width="850">
+    <img src="/images/block_diagram.png" alt="alt text" title="Title" width="850">
 </div>
 
 #### Input
